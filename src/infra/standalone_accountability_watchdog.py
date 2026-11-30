@@ -26,6 +26,7 @@ HOMELAB_DIR = SRC_DIR.parent                # HomeLabAI
 LAB_ROOT = HOMELAB_DIR.parent               # Dev_Lab
 CONFIG_DIR = HOMELAB_DIR / "config"
 RUN_DIR = HOMELAB_DIR / "run"
+VENV_PYTHON = HOMELAB_DIR / ".venv" / "bin" / "python3"
 THRESHOLDS_PATH = CONFIG_DIR / "lab_accountability_thresholds.json"
 OUTPUT_DIR = LAB_ROOT / "Portfolio_Dev" / "field_notes" / "data"
 DIGEST_FILE = "daily_accountability_digest.json"
@@ -544,13 +545,18 @@ def check_morning_round_table(run_live: bool = True):
     """Check 7: Synthetic Morning Round Table Accountability Probe."""
     if run_live:
         try:
+            # [BKM-039 / FEAT-439] Pre-wake M5 Air before launching probe subprocess
+            cfg = load_thresholds()
+            # [FEAT-688] Node 3 (M5 Air) is woken natively and asynchronously in CognitiveHub
+            # during step_pre_triage() upon query ingress. No ad-hoc pre-ping or sleep required here.
             probe_script = BASE_DIR / "probe_round_table_accountability.py"
             if probe_script.exists():
                 cfg = load_thresholds()
                 timeouts = cfg.get("timeouts", {})
                 proc_timeout = int(timeouts.get("watchdog_probe_subprocess_timeout_sec", 140))
+                python_bin = str(VENV_PYTHON) if VENV_PYTHON.exists() else sys.executable
                 res = subprocess.run(
-                    [sys.executable, str(probe_script)],
+                    [python_bin, str(probe_script)],
                     capture_output=True,
                     text=True,
                     timeout=proc_timeout

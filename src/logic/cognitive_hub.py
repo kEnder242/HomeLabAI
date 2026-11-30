@@ -3403,7 +3403,19 @@ class CognitiveHub:
     # ═══════════════════════════════════════════════════════════════════════════════
 
     async def step_pre_triage(self, query: str) -> dict:
-        """[FEAT-540 / BKM-083 Stage 1] Runs sub-20ms CLaRa-DNA vector similarity probe across ChromaDB collections."""
+        """[FEAT-540 / FEAT-688 / BKM-083 Stage 1] Runs fire-and-forget silicon wake and sub-20ms CLaRa-DNA vector similarity probe."""
+        # [FEAT-688] Asynchronous, non-blocking fire-and-forget WOL to M5 Air.
+        # Overlaps Dark Wake with pre-triage vector search and speculative triage.
+        try:
+            from infra.engine_client import wake_m5_air
+            wake_m5_air()
+        except Exception:
+            try:
+                from src.infra.engine_client import wake_m5_air
+                wake_m5_air()
+            except Exception as e2:
+                logging.debug(f"[PRE_TRIAGE] Non-fatal WOL broadcast error: {e2}")
+
         clean_user_query = extract_latest_user_query(query)
         return probe_clara_dna_sync(clean_user_query)
 

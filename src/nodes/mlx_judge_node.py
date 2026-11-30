@@ -110,9 +110,11 @@ class MLXAsyncJudge:
         """Check liveness across sovereign judge candidate seats (M5 Air -> KENDER)."""
         for cand in self.candidates:
             target_url = f"{cand['url'].rstrip('/')}/v1/models"
+            is_m5 = "M5_AIR" in cand.get("name", "")
+            cand_timeout = 8.0 if is_m5 else 2.0
             try:
                 async with aiohttp.ClientSession() as session:
-                    async with session.get(target_url, timeout=2.0) as resp:
+                    async with session.get(target_url, timeout=cand_timeout) as resp:
                         if resp.status == 200:
                             data = await resp.json()
                             return {
@@ -124,6 +126,12 @@ class MLXAsyncJudge:
                                 "models": data,
                             }
             except Exception as e:
+                if is_m5:
+                    try:
+                        from infra.engine_client import wake_m5_air
+                        wake_m5_air()
+                    except Exception:
+                        pass
                 logging.warning(
                     f"[MLX_JUDGE] Sovereign seat '{cand['name']}' offline ({e}). Probing next seat..."
                 )

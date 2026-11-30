@@ -26,7 +26,9 @@
     "node_vocal_probe_timeout_sec": 15.0,
     "foyer_greeting_probe_timeout_sec": 5.0,
     "foyer_inject_timeout_sec": 10.0,
-    "foyer_status_timeout_sec": 5.0
+    "foyer_status_timeout_sec": 5.0,
+    "m5_air_wake_settle_sec": 6.0,
+    "m5_air_probe_timeout_sec": 8.0
   },
   "session": {
     "max_history_turns": 10,

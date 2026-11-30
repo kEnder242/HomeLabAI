@@ -28,6 +28,15 @@ try:
 except ImportError:
     aiohttp = None
 
+# Auto-reexec under HomeLabAI/.venv if invoked with python lacking aiohttp
+if aiohttp is None:
+    _homelab_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    _venv_py = os.path.join(_homelab_dir, ".venv", "bin", "python3")
+    if os.path.exists(_venv_py) and sys.prefix == sys.base_prefix:
+        import subprocess
+        _res = subprocess.run([_venv_py] + sys.argv, capture_output=False)
+        sys.exit(_res.returncode)
+
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s"
 )
@@ -75,9 +84,43 @@ def load_probe_thresholds() -> dict[str, Any]:
                     res["greeting_timeout_sec"] = float(timeouts["foyer_greeting_probe_timeout_sec"])
                 if "foyer_inject_timeout_sec" in timeouts:
                     res["inject_timeout_sec"] = float(timeouts["foyer_inject_timeout_sec"])
+                if "m5_air_wake_settle_sec" in timeouts:
+                    res["m5_air_wake_settle_sec"] = float(timeouts["m5_air_wake_settle_sec"])
+                if "m5_air_probe_timeout_sec" in timeouts:
+                    res["m5_air_probe_timeout_sec"] = float(timeouts["m5_air_probe_timeout_sec"])
         except Exception:
             pass
     return res
+
+
+def ensure_m5_air_awake(settle_sec: float = 6.0) -> bool:
+    """[BKM-039 / FEAT-439] Check M5 Air liveness; if asleep, broadcast WOL and settle."""
+    import socket
+    try:
+        with socket.create_connection(("192.168.1.46", 8000), timeout=0.3):
+            return True
+    except (TimeoutError, OSError):
+        pass
+
+    try:
+        from infra.engine_client import wake_m5_air
+        wake_m5_air()
+    except Exception:
+        m5_mac = "00e04c0a0bad"
+        data = bytes.fromhex("FF" * 6 + m5_mac * 16)
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                s.sendto(data, ("192.168.1.255", 9))
+                s.sendto(data, ("192.168.1.46", 9))
+        except Exception as exc:
+            logger.warning(f"[WOL] Broadcast failed: {exc}")
+            return False
+
+    if settle_sec > 0:
+        logger.info(f"[WOL] Sent Magic Packet to M5 Air; waiting {settle_sec}s for Dark Wake...")
+        time.sleep(settle_sec)
+    return True
 
 
 async def probe_greeting_latency(
@@ -212,7 +255,8 @@ async def probe_deliberation_circuit(
     if max_wait_seconds is None:
         max_wait_seconds = float(thresholds.get("max_wait_seconds", 120.0))
     inject_timeout = float(thresholds.get("inject_timeout_sec", 10.0))
-
+    # [FEAT-688] M5 Air is woken natively and asynchronously in CognitiveHub during
+    # step_pre_triage() upon query ingress. No synthetic sleep or probe-level gate required.
     start = time.perf_counter()
     url = f"{base_url}/inject"
     payload = {"query": f"[ACCOUNTABILITY_PROBE] {topic}", "source": "SYNTHETIC_PROBE"}

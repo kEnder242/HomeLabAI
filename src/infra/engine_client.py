@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import socket
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -17,6 +18,44 @@ API_PROBE_TIMEOUT_S = 1.7
 INFRA_CONFIG_PATH = os.path.expanduser("~/Dev_Lab/HomeLabAI/config/infrastructure.json")
 
 logger = logging.getLogger("engine_client")
+
+_LAST_WAKE_TIME: float = 0.0
+
+
+def wake_m5_air(
+    mac_address: str = "00:e0:4c:0a:0b:ad",
+    ip: str = "192.168.1.46",
+    broadcast_ip: str = "192.168.1.255",
+    port: int = 9,
+    cooldown_sec: float = 30.0,
+    force: bool = False,
+) -> bool:
+    """[FEAT-688] Broadcast RFC-standard Wake-on-LAN Magic Packet to M5 Air over UDP.
+
+    Fire-and-forget: transmits immediately without blocking or waiting.
+    Includes a cooldown gate (default 30.0s) to prevent UDP flood across rapid conversational turns.
+    """
+    global _LAST_WAKE_TIME
+    now = time.time()
+    if not force and (now - _LAST_WAKE_TIME < cooldown_sec):
+        return False
+
+    clean_mac = mac_address.replace(":", "").replace("-", "")
+    if len(clean_mac) != 12:
+        logger.warning(f"[WOL] Invalid MAC address format: {mac_address}")
+        return False
+    data = bytes.fromhex("FF" * 6 + clean_mac * 16)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            s.sendto(data, (broadcast_ip, port))
+            s.sendto(data, (ip, port))
+        _LAST_WAKE_TIME = now
+        logger.info(f"[*] [WOL] Sent Wake-on-LAN Magic Packet to M5-Air ({ip} / {mac_address}).")
+        return True
+    except Exception as e:
+        logger.warning(f"[!] [WOL] Magic Packet broadcast failed (non-fatal): {e}")
+        return False
 
 
 def load_engine_seats() -> list[dict[str, Any]]:

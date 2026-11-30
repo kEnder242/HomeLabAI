@@ -698,3 +698,55 @@
   * [`Portfolio_Dev/field_notes/nibble_v2.py`](file:///home/jallred/Dev_Lab/Portfolio_Dev/field_notes/nibble_v2.py) — `_get_focal_coaching_rules()` dynamically loads external negative patterns; `audit_focal_coaching_tripwire()` executes post-LLM drop/suture evaluation under `[VIBE-008]`.
   * [`Portfolio_Dev/field_notes/build_focal_draft_mapping.py`](file:///home/jallred/Dev_Lab/Portfolio_Dev/field_notes/build_focal_draft_mapping.py) — `load_negative_patterns()` combines generic headers with external sentinels to construct `focal_draft_mapping.json`.
   * [`Portfolio_Dev/field_notes/test_nibbler_escape_tripwire.py`](file:///home/jallred/Dev_Lab/Portfolio_Dev/field_notes/test_nibbler_escape_tripwire.py) — `run_focal_coaching_tripwire_test()` uses synthetic canary records to certify tripwire behavior without privacy leakage.
+
+## LAB-126: Dual-Homed Network Precedence, AX210 Microcode Hangs & Powerline Jitter Mitigation Standard
+
+* **Objective**: Guarantee reliable dual-homed connectivity across heterogenous lab nodes (Node KENDER RTX 4090, Node M5 Air, local z87 host), preventing high-jitter/isolated Ethernet-over-Powerline links from starving inference gateways when Intel AX210 Wi-Fi cards experience driver/microcode crashes.
+* **Date**: November 25, 2026.
+* **The Failure Cascade**:
+  1. **Intel AX210 Microcode Hang**: The onboard Intel Wi-Fi 6 AX210 PCI card (`wlp8s0`, `0000:08:00.0`, loading `iwlwifi-ty-a0-gf-a0-89.ucode`) periodically encounters a known Linux kernel microcode/firmware crash:
+     ```text
+     kernel: iwlwifi 0000:08:00.0: Failed to send the temperature measurement command (err=-5)
+     kernel: iwlwifi 0000:08:00.0: Microcode SW error detected. Restarting 0x0.
+     kernel: iwlwifi 0000:08:00.0: Scan failed! ret -5
+     ```
+  2. **Carrier Loss & Silent Route Demotion**: As `wlp8s0` enters a dormant/failed state, NetworkManager removes the default route for `192.168.1.238`.
+  3. **Ethernet over Powerline Fallback**: The host silently falls back to the wired connection (`eno1`, `192.168.1.240`). While `eno1` provides a 1 Gbps physical link negotiated with the local powerline adapter, the powerline circuit suffers from severe AC electrical jitter, carrier flapping, and is network-isolated from the Wi-Fi subnet hosting `kender.local` (`192.168.1.26:11434`).
+  4. **Mesh Inference Starvation & Nightly Probe Failure**: With Node KENDER unreachable over the powerline route (`Errno 113: No route to host`), Foyer's multi-stage deliberations fall back to `STANDBY_STUB` (score `0.0`), causing morning round-table watchdog probes (`probe_round_table_accountability.py`) to fail under `[FEAT-665]` and report misleading `http://127.0.0.1:8765` loopback errors.
+* **Architectural Invariant: Explicit Network Metrics (`nmcli`)**:
+  * Wi-Fi (`jason 2` on `wlp8s0`) MUST maintain metric **`100`** (or `50` on `jason 1`).
+  * Ethernet / Powerline (`Wired connection 1` on `eno1`) MUST maintain metric **`150`**.
+  * This guarantees that whenever Wi-Fi is associated, low-latency Wi-Fi traffic takes absolute precedence over powerline ethernet.
+* **Immediate Operational Remediation**:
+  * Power-cycle PCI card firmware registers by reloading the kernel modules without rebooting:
+    ```bash
+    sudo modprobe -r iwlmvm iwlwifi && sleep 2 && sudo modprobe iwlwifi
+    ```
+  * Verify carrier reassociation and dual-homed route precedence:
+    ```bash
+    nmcli dev status
+    ip route show | grep default
+    # Expected: default via 192.168.1.1 dev wlp8s0 proto dhcp src 192.168.1.238 metric 100
+    ```
+* **Permanent Hardening Strategies (Applied)**:
+  1. **Kernel Driver Clamps (`/etc/modprobe.d/iwlwifi.conf`)**:
+     * Enforced `options iwlwifi power_save=0 uapsd_disable=1` and `options iwlmvm power_scheme=1` to force the MAC and MVM engine into full active performance scheme (`1=active` vs default `2=balanced`).
+  2. **NetworkManager Wi-Fi Power Saving Disabled**:
+     * Set `802-11-wireless.powersave = 2 (disable)` across all Wi-Fi profiles (`jason`, `jason 1`, `jason 2`, `jason 3`), preventing NetworkManager from issuing 802.11 sleep commands to `wpa_supplicant`.
+  3. **PCIe Runtime Power Management Clamped (`/etc/udev/rules.d/70-wifi-pm.rules`)**:
+     * Codified permanent udev rule: `ACTION=="add", SUBSYSTEM=="pci", ATTR{vendor}=="0x8086", ATTR{device}=="0x2725", ATTR{power/control}="on"`, preventing the kernel PCIe subsystem from placing the AX210 into D3hot/D3cold sleep states.
+  4. **Package Hold on `linux-firmware` (Optional Fallback)**:
+     * Auto-updates (`unattended-upgrades`) periodically refresh `/lib/firmware/iwlwifi-ty-a0-gf-a0-*.ucode.zst`, clobbering known-stable ucode revisions (e.g. rev 77/78) with bleeding-edge revisions (rev 89) susceptible to err=-5 hangs. Pin via `sudo apt-mark hold linux-firmware` if regression frequency escalates.
+  5. **Automated Attendant Recovery Watchdog**:
+     * Documented tripwire in `lab-attendant.service` or systemd network monitor: if `dmesg` reports `iwlwifi.*err=-5` and `wlp8s0` loses carrier, trigger automatic module reload to restore mesh inference before the 06:00 AM accountability probe.
+
+## LAB-127: Asynchronous Pre-Triage Silicon Priming & Holistic Wake-on-LAN Pipeline ([FEAT-688])
+
+* **Objective**: Maintain seamless macOS Apple Silicon (Node 3 / M5 Air) reasoning availability without user-facing latency or isolated script-level sleep hacks.
+* **Date**: November 30, 2026.
+* **Architecture & Flow**:
+  1. **Fire-and-Forget Ingress Dispatch**: At turn entry in `CognitiveHub.step_pre_triage()` (Stage 1), the engine fires an unacknowledged UDP broadcast Magic Packet (`port 9`, MAC `00:e0:4c:0a:0b:ad`) via `infra.engine_client.wake_m5_air()`. Dispatch takes `< 1ms` and is gated by a 30s cooldown throttle to prevent network packet spam.
+  2. **Asynchronous Dark Wake Overlap**: While pre-triage (CLaRa-DNA vector search), Speculative Triage Relay (racing Kender and Local vLLM), and RAG retrieval execute, M5 Air completes macOS Dark Wake in the background (~3–6 seconds).
+  3. **Zero-Delay Fallback Invariant**: Speculative triage never waits or blocks on M5 Air. If M5 Air is not already responsive, the Dual-Check Gate (`SOCKET_TIMEOUT_S = 0.2`) fails in 200ms and immediately dispatches Kender / Local vLLM with zero added latency.
+  4. **Downstream Opportunism**: Downstream stages (Step 5 Deep Thought synthesis and Step 7 MLX Judge) opportunistically utilize M5 Air if awake, while standalone watchdog probes execute cleanly without artificial `time.sleep()` hacks.
+
