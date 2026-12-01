@@ -133,7 +133,7 @@ class MLXAsyncJudge:
                     except Exception:
                         pass
                 logging.warning(
-                    f"[MLX_JUDGE] Sovereign seat '{cand['name']}' offline ({e}). Probing next seat..."
+                    f"[MLX_JUDGE] Sovereign seat '{cand['name']}' offline ({type(e).__name__}: {e or 'timeout'}). Probing next seat..."
                 )
 
         return {

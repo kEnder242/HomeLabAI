@@ -310,7 +310,7 @@ class IgnitionManager:
                     async with session.post(
                         f"http://{kender_ip}:11434/api/generate",
                         json=payload,
-                        timeout=30,
+                        timeout=aiohttp.ClientTimeout(sock_connect=1.0, total=30),
                     ) as r:
                         t_prime_elapsed = round((time.perf_counter() - t_prime_start) * 1000, 1)
                         if r.status == 200:
@@ -319,14 +319,22 @@ class IgnitionManager:
                             )
                         else:
                             logging.info(
-                                f"[IGNITION] KENDER offline/unreachable (status {r.status}). Routing local fallback to http://127.0.0.1:8088/v1 ({get_unified_base_model()})."
+                                f"[IGNITION] Backup KENDER offline/unreachable (status {r.status}); skipping optional Ollama warmup."
                             )
             except Exception as e:
                 logging.info(
-                    f"[IGNITION] KENDER offline/unreachable ({e}). Routing local fallback to http://127.0.0.1:8088/v1 ({get_unified_base_model()})."
+                    f"[IGNITION] Backup KENDER offline/unreachable ({type(e).__name__}: {e or 'timeout'}); skipping optional Ollama warmup."
                 )
 
         asyncio.create_task(_bg_prime_kender())
+
+        # [Story 116.9] Nudge the primary M5 Air awake in parallel with the Kender warmup (fire-and-forget, never awaited).
+        try:
+            from infra.engine_client import wake_m5_air
+
+            wake_m5_air()
+        except Exception:
+            pass
 
         try:
             # Physical hardware ignition via canonical engine_ctl.sh
