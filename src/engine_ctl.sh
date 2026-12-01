@@ -302,6 +302,7 @@ start_moe_cuda_rpc() {
         -mg 0 \
         -ngl 99 \
         -c 32768 \
+        -b 512 -ub 128 \
         -ctk q4_0 -ctv q4_0 \
         --reasoning off \
         --reasoning-budget 0 \
@@ -332,6 +333,7 @@ start_moe_dual() {
         -mg 0 \
         -ngl 99 \
         -c 32768 \
+        -b 512 -ub 128 \
         -ctk q4_0 -ctv q4_0 \
         --reasoning off \
         --reasoning-budget 0 \
@@ -366,6 +368,7 @@ start_speculative() {
         -dev Vulkan1 \
         -ngl 99 \
         -c 32768 \
+        -b 512 -ub 128 \
         -ctk q4_0 -ctv q4_0 \
         -md "$draft_model" \
         -devd Vulkan0 \
@@ -394,6 +397,7 @@ start_single_2080ti() {
         -dev Vulkan0 \
         -ngl 99 \
         -c 32768 \
+        -b 512 -ub 128 \
         -ctk q4_0 -ctv q4_0 \
         --reasoning off \
         --reasoning-budget 0 \
