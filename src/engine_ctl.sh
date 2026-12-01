@@ -101,8 +101,14 @@ cmd_status() {
         echo "Engine Process        : NOT RUNNING"
     fi
 
+    local rpc_ok=0
     if [[ -n "$rpc_pid" ]] && kill -0 "$rpc_pid" 2>/dev/null; then
-        echo "RPC Server (Arc B580) : PID $rpc_pid (ALIVE on port 50052)"
+        if python3 -c "import socket; s=socket.create_connection(('127.0.0.1', 50052), 2); s.close()" 2>/dev/null; then
+            echo "RPC Server (Arc B580) : PID $rpc_pid (ALIVE, TCP :50052 REACHABLE)"
+            rpc_ok=1
+        else
+            echo "RPC Server (Arc B580) : PID $rpc_pid (ZOMBIE — TCP :50052 UNREACHABLE)"
+        fi
     else
         echo "RPC Server (Arc B580) : NOT RUNNING"
     fi
@@ -116,6 +122,10 @@ cmd_status() {
         t1=$(python3 -c 'import time; print(int(time.time()*1000))')
         latency_ms=$(( t1 - t0 ))
         echo "ONLINE (${latency_ms}ms) -> Models: [$models]"
+        if [[ "$mode" == "moe_cuda_rpc" && "$rpc_ok" -ne 1 ]]; then
+            echo "⚠️ DEGRADED: moe_cuda_rpc mode active but ggml-rpc-server (:50052) is offline."
+            return 1
+        fi
         return 0
     else
         echo "OFFLINE (Port unbound or unresponsive)"

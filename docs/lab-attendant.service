@@ -8,7 +8,7 @@ KillMode=mixed
 LimitMEMLOCK=infinity
 MemoryMax=4G
 MemoryHigh=3.5G
-ManagedOOMPreference=kill
+ManagedOOMMemoryPressure=kill
 Environment="LAB_MODE=VLLM"
 Environment="LAB_MODEL=MEDIUM"
 Environment="VLLM_ATTENTION_BACKEND=TRITON_ATTN"
