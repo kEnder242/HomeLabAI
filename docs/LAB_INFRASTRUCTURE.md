@@ -702,11 +702,12 @@
 ## LAB-126: Dual-Homed Network Precedence, AX210 Microcode Hangs & Powerline Jitter Mitigation Standard
 
 * **Objective**: Guarantee reliable dual-homed connectivity across heterogenous lab nodes (Node KENDER RTX 4090, Node M5 Air, local z87 host), preventing high-jitter/isolated Ethernet-over-Powerline links from starving inference gateways when Intel AX210 Wi-Fi cards experience driver/microcode crashes.
-* **Date**: November 25, 2026.
+* **Date**: November 25, 2026 (Updated November 30, 2026 — Strong AP BSSID Pinning & Active Rev-78 Microcode Step-Back).
 * **The Failure Cascade**:
-  1. **Intel AX210 Microcode Hang**: The onboard Intel Wi-Fi 6 AX210 PCI card (`wlp8s0`, `0000:08:00.0`, loading `iwlwifi-ty-a0-gf-a0-89.ucode`) periodically encounters a known Linux kernel microcode/firmware crash:
+  1. **Intel AX210 Microcode Hang & 802.11v Mesh Steering Crash**: The onboard Intel Wi-Fi 6 AX210 PCI card (`wlp8s0`, `0000:08:00.0`, loading `iwlwifi-ty-a0-gf-a0-89.ucode`) periodically encounters a known Linux kernel microcode/firmware crash (`NMI_INTERRUPT_UMAC_FATAL`), especially when 802.11v mesh steering (`WNM: Preferred List Available`) bounces the stationary desktop between 5 GHz APs (`94:18:65:74:9A:38` vs weaker `94:18:65:75:7A:C8`):
      ```text
      kernel: iwlwifi 0000:08:00.0: Failed to send the temperature measurement command (err=-5)
+     kernel: iwlwifi 0000:08:00.0: 0x00000071 | NMI_INTERRUPT_UMAC_FATAL
      kernel: iwlwifi 0000:08:00.0: Microcode SW error detected. Restarting 0x0.
      kernel: iwlwifi 0000:08:00.0: Scan failed! ret -5
      ```
@@ -735,9 +736,16 @@
      * Set `802-11-wireless.powersave = 2 (disable)` across all Wi-Fi profiles (`jason`, `jason 1`, `jason 2`, `jason 3`), preventing NetworkManager from issuing 802.11 sleep commands to `wpa_supplicant`.
   3. **PCIe Runtime Power Management Clamped (`/etc/udev/rules.d/70-wifi-pm.rules`)**:
      * Codified permanent udev rule: `ACTION=="add", SUBSYSTEM=="pci", ATTR{vendor}=="0x8086", ATTR{device}=="0x2725", ATTR{power/control}="on"`, preventing the kernel PCIe subsystem from placing the AX210 into D3hot/D3cold sleep states.
-  4. **Package Hold on `linux-firmware` (Optional Fallback)**:
-     * Auto-updates (`unattended-upgrades`) periodically refresh `/lib/firmware/iwlwifi-ty-a0-gf-a0-*.ucode.zst`, clobbering known-stable ucode revisions (e.g. rev 77/78) with bleeding-edge revisions (rev 89) susceptible to err=-5 hangs. Pin via `sudo apt-mark hold linux-firmware` if regression frequency escalates.
-  5. **Automated Attendant Recovery Watchdog**:
+  4. **Strong AP BSSID Pinning (`nmcli`)**:
+     * Pinned the primary 5 GHz Wi-Fi profile (`jason 2`) to the strongest local mesh AP BSSID (`94:18:65:74:9A:38`, Ch 40 / 5200 MHz, +13–17 dB stronger than sibling node `94:18:65:75:7A:C8`):
+       ```bash
+       sudo nmcli con modify "jason 2" 802-11-wireless.bssid 94:18:65:74:9A:38
+       ```
+     * Prevents `wpa_supplicant` from acting on 802.11v `WNM: Preferred List Available` steering hints that bounced `z87-Linux` onto the weaker AP and triggered `NMI_INTERRUPT_UMAC_FATAL` firmware crashes.
+  5. **AX210 Microcode Step-Back to Rev 78 & Firmware Package Hold (Applied)**:
+     * Moved bleeding-edge microcode symlinks `/lib/firmware/iwlwifi-ty-a0-gf-a0-{79,81,83,84,86,89}.ucode.zst` aside to `/lib/firmware/disabled-ax210-ucode/` so kernel `6.14.0-36-generic` deterministically loads known-stable **`78.3bfdc55f.0` (`ty-a0-gf-a0-78.ucode`)** (verified not bundled in initramfs).
+     * Pinned firmware packages via `sudo apt-mark hold linux-firmware linux-firmware-intel-wireless` so `unattended-upgrades` cannot restore rev-89 symlinks.
+  6. **Automated Attendant Recovery Watchdog**:
      * Documented tripwire in `lab-attendant.service` or systemd network monitor: if `dmesg` reports `iwlwifi.*err=-5` and `wlp8s0` loses carrier, trigger automatic module reload to restore mesh inference before the 06:00 AM accountability probe.
 
 ## LAB-127: Asynchronous Pre-Triage Silicon Priming & Holistic Wake-on-LAN Pipeline ([FEAT-688])
