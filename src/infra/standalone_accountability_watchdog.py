@@ -132,6 +132,26 @@ def check_gpu_power_clamp():
     }
 
 
+def probe_local_engine_8088(attempts=3, interval_s=2.0, timeout_s=2.0):
+    """[FEAT-690] Probe http://127.0.0.1:8088/v1/models up to `attempts` times.
+
+    Sleeps interval_s between failures to avoid prefill-lag flapping.
+    Returns (ok, detail_message).
+    """
+    last_err = ""
+    for attempt in range(attempts):
+        try:
+            req = urllib.request.Request("http://127.0.0.1:8088/v1/models")
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                if resp.status == 200:
+                    return True, f":8088/v1/models HTTP 200 (attempt {attempt + 1}/{attempts})"
+        except Exception as e:
+            last_err = str(e)
+        if attempt < attempts - 1:
+            time.sleep(interval_s)
+    return False, f":8088 unreachable after {attempts} attempts: {last_err}"
+
+
 def check_foyer_and_vram():
     """Check 2: Foyer & vLLM Service Liveness."""
     foyer_ok = False
@@ -144,9 +164,19 @@ def check_foyer_and_vram():
                 status = data.get("status", "UNKNOWN")
                 state = data.get("state", "UNKNOWN")
                 engine_up = bool(data.get("engine_up", False))
-                # Must be operational with active silicon engine to pass morning liveness
-                foyer_ok = engine_up and (status in ("OPERATIONAL", "ONLINE", "WAKING") or state in ("OPERATIONAL", "ONLINE", "WAKING"))
-                detail = f"Foyer state: {state}, status: {status}, engine: {'UP' if engine_up else 'STANDBY/DOWN'}"
+                # [FEAT-690] Green-lie gate: never trust Foyer's engine_up=True alone;
+                # physically probe port 8088 to confirm the engine is really live.
+                if engine_up:
+                    local_ok, local_detail = probe_local_engine_8088()
+                    if not local_ok:
+                        foyer_ok = False
+                        detail = f"GREEN LIE DETECTED: Foyer reports engine_up=True but :8088 unreachable ({local_detail})"
+                    else:
+                        foyer_ok = status in ("OPERATIONAL", "ONLINE", "WAKING") or state in ("OPERATIONAL", "ONLINE", "WAKING")
+                        detail = f"Foyer state: {state}, status: {status}, engine: UP (local :8088 verified)"
+                else:
+                    foyer_ok = False
+                    detail = f"Foyer state: {state}, status: {status}, engine: STANDBY/DOWN"
     except Exception as e:
         detail = f"Foyer error: {e}"
 

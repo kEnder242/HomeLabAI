@@ -88,6 +88,8 @@ class IgnitionManager:
         self.cooldown_until = 0.0
         self.operational_start_time = 0.0
         self.recovery_in_progress = False
+        self._ignition_lock = asyncio.Lock()
+        self._consecutive_engine_misses = 0
 
     def record_pager(self, message, severity="INFO", source="LabAttendant"):
         """[Task 9.9] Centralized Pager Logging."""
@@ -201,6 +203,14 @@ class IgnitionManager:
 
     async def start_lab(self, reason="INTENT"):
         """[FEAT-265.8] Ignition sequence."""
+        # [FEAT-690] Concurrency guard: serialize all ignition attempts so
+        # start_lab can never overlap with itself (e.g. main_loop boot task vs
+        # ZOMBIE_8088_RECOVERY task).
+        async with self._ignition_lock:
+            return await self._start_lab_impl(reason)
+
+    async def _start_lab_impl(self, reason="INTENT"):
+        """[FEAT-265.8] Ignition sequence implementation (lock held by caller)."""
         # [Task 1.4] Concurrency guard: Do not double-boot while an ignition is actively in-flight
         if self.status.state == "WAKING":
             return True
@@ -473,6 +483,67 @@ class IgnitionManager:
             self._release_vram_lock()  # Release on crash
             self.update_status_file()
             raise
+
+    def check_operational_engine_liveness(self) -> bool:
+        """[FEAT-690] Verify the inference engine is truly live on port 8088."""
+        import urllib.request
+        import urllib.error
+
+        try:
+            req = urllib.request.Request("http://127.0.0.1:8088/v1/models")
+            with urllib.request.urlopen(req, timeout=2) as resp:
+                if resp.status != 200:
+                    return False
+        except (urllib.error.URLError, ConnectionRefusedError, TimeoutError, OSError):
+            return False
+        except Exception:
+            return False
+
+        # PID-reuse guard: if a pid file exists, the process must be the engine.
+        pid_candidates = [
+            os.path.join(LAB_DIR, "run/vllm.pid"),
+            "/tmp/vllm.pid",
+        ]
+        pid_file = next((p for p in pid_candidates if os.path.exists(p)), None)
+        if pid_file is not None:
+            try:
+                with open(pid_file, "r") as f:
+                    pid = int(f.read().strip())
+                if psutil.pid_exists(pid):
+                    cmdline = psutil.Process(pid).cmdline()
+                    if not any(
+                        "llama-server" in c or "vllm" in c for c in cmdline
+                    ):
+                        return False
+                else:
+                    return False
+            except Exception:
+                return False
+
+        return True
+
+    async def handle_operational_liveness_tick(self):
+        """[FEAT-690] Operational-state liveness watchdog tick (30s cadence)."""
+        if self.check_operational_engine_liveness():
+            self._consecutive_engine_misses = 0
+            return
+
+        self._consecutive_engine_misses += 1
+        if self._consecutive_engine_misses < 3:
+            return
+
+        self._consecutive_engine_misses = 0
+        self.status.engine_up = False
+        self.status.vocal = False
+        self.status.state = "DEGRADED"
+        self.update_status_file()
+        logging.warning(
+            "[FEAT-035] [FEAT-690] Engine :8088 unreachable for 3 consecutive ticks"
+        )
+
+        maintenance_lock = os.path.join(DATA_DIR, "maintenance.lock")
+        if not os.path.exists(maintenance_lock) and not self.recovery_in_progress:
+            asyncio.create_task(self.start_lab(reason="ZOMBIE_8088_RECOVERY"))
 
     def update_status_file(self):
         """[FEAT-265] Multi-host status synchronization."""
@@ -1056,6 +1127,8 @@ class IgnitionManager:
                             )
                 except Exception:
                     pass
+            elif self.status.state == "OPERATIONAL":
+                await self.handle_operational_liveness_tick()
 
             # [FEAT-302] Stability Latch: Reset backoff if stable for >5m
             if self.status.state == "OPERATIONAL" and self.operational_start_time > 0:
