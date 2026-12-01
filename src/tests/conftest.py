@@ -23,6 +23,12 @@ def _find_repo_root(start_dir: str) -> str:
 REPO_ROOT = _find_repo_root(os.path.dirname(__file__))
 
 
+_SRC_ROOT = os.path.join(REPO_ROOT, "src")
+if _SRC_ROOT not in sys.path:
+    sys.path.insert(0, _SRC_ROOT)
+from infra.lab_dirty_state import evaluate_commit_drift
+
+
 def get_bytecode_status(
     repo_root: str | None = None,
 ) -> tuple[str | None, str | None, bool | None, list[str]]:
@@ -97,21 +103,23 @@ def assert_live_bytecode(repo_root: str | None = None, enforce_vocal: bool = Fal
             )
             raise RuntimeError(err)
 
-    if local_commit and served_commit != local_commit:
-        err = (
-            f"LIVE INTEGRITY VIOLATION: Stale bytecode detected on port 8765!\n"
-            f"Local Git Commit:   {local_commit}\n"
-            f"Served Boot Commit: {served_commit}\n"
-            f"The live server must match current git HEAD before live certification.\n"
-            f"Action required: 'sudo systemctl restart lab-attendant.service'"
-        )
-        if "pytest" in sys.modules:
-            pytest.fail(err)
-        else:
-            _print_warning_box(
-                f"[ERROR] STALE BYTECODE\nLocal:  {local_commit}\nServed: {served_commit}"
+    if local_commit and served_commit:
+        drift = evaluate_commit_drift(repo_root or REPO_ROOT, served_commit, local_commit)
+        if drift["stale"] and not drift["passive_only"]:
+            err = (
+                f"LIVE INTEGRITY VIOLATION: Stale bytecode detected on port 8765!\n"
+                f"Local Git Commit:   {local_commit}\n"
+                f"Served Boot Commit: {served_commit}\n"
+                f"The live server must match current git HEAD before live certification.\n"
+                f"Action required: 'sudo systemctl restart lab-attendant.service'"
             )
-            raise RuntimeError(err)
+            if "pytest" in sys.modules:
+                pytest.fail(err)
+            else:
+                _print_warning_box(
+                    f"[ERROR] STALE BYTECODE\nLocal:  {local_commit}\nServed: {served_commit}"
+                )
+                raise RuntimeError(err)
 
     if not allow_dirty and dirty_files:
         err = (

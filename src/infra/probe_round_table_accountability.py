@@ -410,6 +410,7 @@ def verify_live_gate(foyer_url: str) -> tuple[bool, str | None]:
     try:
         import subprocess
         import urllib.request
+        from infra.lab_dirty_state import evaluate_commit_drift
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         res = subprocess.run(["git", "rev-parse", "--short=7", "HEAD"], cwd=root, capture_output=True, text=True, timeout=5)
         local_commit = res.stdout.strip() if res.returncode == 0 else None
@@ -428,8 +429,13 @@ def verify_live_gate(foyer_url: str) -> tuple[bool, str | None]:
             data = json.loads(r.read().decode())
             boot_commit = data.get("boot_commit", "unknown")
 
-        if local_commit and boot_commit != local_commit:
-            return False, f"STALE BYTECODE DETECTED: Daemon boot_commit={boot_commit} vs git HEAD={local_commit}. Run 'sudo systemctl restart lab-attendant.service'."
+        if local_commit and boot_commit:
+            drift = evaluate_commit_drift(root, boot_commit, local_commit)
+            if drift["stale"]:
+                if drift["passive_only"]:
+                    logger.info("Passive-only commit drift; bytecode identical")
+                else:
+                    return False, f"STALE BYTECODE DETECTED: Daemon boot_commit={boot_commit} vs git HEAD={local_commit} (active files: {drift['active_files'][:3]}). Run sudo systemctl restart lab-attendant.service."
 
         if resident_dirty:
             return False, f"DIRTY LAB DETECTED: {len(resident_dirty)} uncommitted daemon file(s) in src/ ({resident_dirty[0]}). Testing uncommitted code against stale daemon memory is forbidden [BKM-024]."

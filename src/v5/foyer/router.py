@@ -48,6 +48,15 @@ from v5.common.types import (
 from v5.foyer.maintenance_sweeper import MaintenanceSweeper
 from v5.ignition.manager import IgnitionManager
 
+from infra.lab_dirty_state import (
+    ACTION_LEVELS,
+    ACTION_NAMES,
+    LEVEL_DEEP_RESET,
+    LEVEL_NONE,
+    LEVEL_SOFT_RELOAD,
+    evaluate_commit_drift,
+)
+
 # [LAB-010] Lazy import — M5 Air may not be available at startup.
 try:
     from nodes.mlx_judge_node import MLXAsyncJudge as _MLXAsyncJudge
@@ -4562,8 +4571,11 @@ class FoyerRouter:
                 action = data.get("pending_action", "NONE")
                 now = time.time()
                 last_commit = data.get("last_commit", "")
-                if last_commit and last_commit == getattr(self, "boot_commit", ""):
-                    return False, "NONE", 0
+                boot_commit = getattr(self, "boot_commit", "")
+                if last_commit and boot_commit:
+                    drift = evaluate_commit_drift(LAB_DIR, boot_commit, last_commit)
+                    if not drift["stale"]:
+                        return False, "NONE", 0
                 if action != "NONE" and expiry > now:
                     return True, action, int(expiry - now)
             except Exception:
@@ -4610,6 +4622,34 @@ class FoyerRouter:
         commit = data.get("last_commit", "unknown")
         now = time.time()
 
+        required_level = ACTION_LEVELS.get(action, LEVEL_NONE)
+
+        # Passive-only commit drift: fast-forward boot commit so passive docs
+        # stay synced without triggering a restart.
+        if action == "NONE":
+            head = None
+            try:
+                _hr = subprocess.run(
+                    ["git", "rev-parse", "HEAD"],
+                    capture_output=True,
+                    text=True,
+                    cwd=LAB_DIR,
+                    timeout=5,
+                )
+                head = _hr.stdout.strip() if _hr.returncode == 0 else None
+            except Exception:
+                head = None
+
+            if head and self.boot_commit != head:
+                from infra.lab_dirty_state import evaluate_commit_drift
+
+                drift = evaluate_commit_drift(str(LAB_DIR), self.boot_commit, head)
+                if drift["stale"] and drift["passive_only"]:
+                    logger.info(
+                        f"[FEAT-537][ATTENDANT] Passive-only commit drift detected; fast-forwarding boot_commit {self.boot_commit} -> {head[:7]}."
+                    )
+                    self.boot_commit = head
+
         if action != "NONE" and expiry > 0 and now >= expiry:
             logger.info(
                 f"[FEAT-537][ATTENDANT] ⏱️ 30-Minute quiet window expired for pending action: {action} (Commit: {commit})"
@@ -4622,7 +4662,7 @@ class FoyerRouter:
                 )
                 return
 
-            if action == "SOFT_RELOAD":
+            if required_level == LEVEL_SOFT_RELOAD:
                 logger.info(
                     "[FEAT-537][ATTENDANT] Executing autonomous SOFT_RELOAD for resident nodes..."
                 )
@@ -4670,7 +4710,7 @@ class FoyerRouter:
                 except Exception as e:
                     logger.error(f"[FEAT-537][ATTENDANT] ❌ Soft reload failed: {e}")
 
-            elif action == "DEEP_RESET":
+            elif required_level == LEVEL_DEEP_RESET:
                 logger.info(
                     "[FEAT-537][ATTENDANT] Executing autonomous DEEP_RESET via in-place process re-execution (os.execv)..."
                 )

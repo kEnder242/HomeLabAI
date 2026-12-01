@@ -16,6 +16,26 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
+
+# [FEAT-537] Single-source dirty-lab classifier (see lab_dirty_state.py).
+# src/ is prepended to sys.path so `infra.lab_dirty_state` resolves whether this
+# module is executed as a script or imported as part of the package.
+_SRC_ROOT = Path(__file__).resolve().parent.parent
+if str(_SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(_SRC_ROOT))
+from infra.lab_dirty_state import (
+    ACTION_LEVELS,
+    ACTION_NAMES,
+    LEVEL_DEEP_RESET,
+    LEVEL_NONE,
+    LEVEL_SOFT_RELOAD,
+    classify_changed_files,
+)
+
+# Backwards-compatible aliases (numeric values are identical: SOFT=1, DEEP=2).
+LEVEL_SOFT = LEVEL_SOFT_RELOAD
+LEVEL_DEEP = LEVEL_DEEP_RESET
 
 BASE_DIR = "/home/jallred/Dev_Lab"
 PORTFOLIO_DIR = os.path.join(BASE_DIR, "Portfolio_Dev")
@@ -24,17 +44,10 @@ PENDING_RESET_PATH = os.path.join(PORTFOLIO_DIR, "field_notes/data/pending_reset
 STATUS_JSON_PATH = os.path.join(PORTFOLIO_DIR, "field_notes/data/status.json")
 
 # Action Levels for Monotonic Escalation
-LEVEL_NONE = 0
-LEVEL_SOFT = 1
-LEVEL_DEEP = 2
-
-ACTION_NAMES = {LEVEL_NONE: "NONE", LEVEL_SOFT: "SOFT_RELOAD", LEVEL_DEEP: "DEEP_RESET"}
-
-ACTION_LEVELS = {
-    "NONE": LEVEL_NONE,
-    "SOFT_RELOAD": LEVEL_SOFT,
-    "DEEP_RESET": LEVEL_DEEP,
-}
+#   LEVEL_NONE, LEVEL_SOFT, LEVEL_DEEP, ACTION_NAMES, ACTION_LEVELS
+#   are imported above from lab_dirty_state.py (single source of truth).
+#   LEVEL_SOFT and LEVEL_DEEP aliases retain their original numeric values
+#   (1 and 2) for backwards compatibility within this module.
 
 ROLLING_TIMER_SECONDS = 1800  # 30 minutes
 
@@ -83,68 +96,14 @@ def get_commit_hash(repo_path: str) -> str:
 def evaluate_files(repo_name: str, files: list) -> tuple:
     """
     Evaluates modified files and returns (required_level, reasons, attendant_changed).
+
+    Delegates to the canonical dirty-lab classifier in ``lab_dirty_state.py`` to
+    avoid duplicating the passive/active classification logic.
+
     Inverted Soft Logic: Any active code/config file triggers at least SOFT_RELOAD.
     DEEP_RESET: Foyer architecture, entrypoints, infrastructure, and configuration.
     """
-    required_level = LEVEL_NONE
-    reasons = []
-    attendant_changed = False
-
-    # Passive extensions and paths that NEVER trigger a reset
-    PASSIVE_EXTS = (
-        ".md",
-        ".txt",
-        ".log",
-        ".html",
-        ".css",
-        ".svg",
-        ".png",
-        ".jpg",
-        ".jpeg",
-        ".lock",
-    )
-    PASSIVE_PATTERNS = (
-        "docs/",
-        "field_notes/data/",
-        "field_notes/cache/",
-        ".locks/",
-        ".gitignore",
-        "pytest.ini",
-    )
-
-    for f in files:
-        # Check if file is purely passive documentation, media, or data log
-        if any(f.endswith(ext) for ext in PASSIVE_EXTS) or any(
-            pat in f for pat in PASSIVE_PATTERNS
-        ):
-            continue
-
-        if repo_name == "HomeLabAI":
-            if f in ["src/lab_attendant.py", "src/attendant_liveliness.py"]:
-                attendant_changed = True
-                reasons.append(f"{f} (Attendant Core)")
-
-            # Deep Reset: Core architecture, networking, infra, and system config
-            if (
-                f.startswith("src/v5/foyer/")
-                or f == "src/acme_lab.py"
-                or f.startswith("src/infra/")
-                or f.startswith("config/")
-            ):
-                required_level = max(required_level, LEVEL_DEEP)
-                reasons.append(f"{f} (Deep Core/Infra Architecture)")
-            else:
-                # Inverted Logic: All other active code/modules require SOFT_RELOAD
-                required_level = max(required_level, LEVEL_SOFT)
-                reasons.append(f"{f} (Active Module)")
-
-        elif repo_name == "Portfolio_Dev":
-            # Portfolio_Dev active code changes
-            if f.endswith((".py", ".sh", ".js")):
-                required_level = max(required_level, LEVEL_SOFT)
-                reasons.append(f"{f} (Portfolio Active Code)")
-
-    return required_level, reasons, attendant_changed
+    return classify_changed_files(repo_name, files)
 
 
 def load_pending_reset() -> dict:
