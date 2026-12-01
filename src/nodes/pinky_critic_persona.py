@@ -84,6 +84,10 @@ _BANNED_PHRASES: list[str] = [
     "Absolutely!",
 ]
 
+# [FEAT-035] Engine error prefixes and warmup stub marker for transport/upstream failure detection
+ENGINE_ERROR_PREFIXES = ('Error: vLLM', 'Error: All candidate engines', 'Server disconnected')
+WARMUP_STUB_MARKER = 'The local engine is warming its anchors right now.'
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # 3. build_critic_prompt
@@ -205,6 +209,16 @@ def parse_critic_payload(raw_response: str) -> CriticResult:
         )
 
     text = raw_response.strip()
+
+    # --- Engine error / warmup stub guard: upstream inference failure ---
+    if any(text.startswith(p) for p in ENGINE_ERROR_PREFIXES) or text == WARMUP_STUB_MARKER:
+        return CriticResult(
+            cartoon_retort="[ENGINE_ERROR] Critic aborted due to upstream inference failure",
+            critique_suggestions=["Engine error — turn invalid"],
+            score=0,
+            reasoning=f"Transport/engine failure detected: {text[:120]}",
+            slop_found=True,
+        )
 
     # --- Case 1: clean JSON ---
     try:

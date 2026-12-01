@@ -9,6 +9,7 @@ import os
 import random
 import sys
 import time
+from weakref import WeakKeyDictionary
 
 import aiohttp
 import requests
@@ -39,6 +40,9 @@ def get_lab_key():
 
 LAB_KEY = get_lab_key()
 HEADERS = {"X-Lab-Key": LAB_KEY}
+
+# [FEAT-035] Per-loop locks to serialize DREAM_PASS turns on --parallel 1 llama-server
+_dream_loop_locks: WeakKeyDictionary = WeakKeyDictionary()
 
 
 async def ensure_engine_ready():
@@ -80,24 +84,56 @@ async def ensure_engine_ready():
         return False, None
 
 
-async def remote_brain_think(prompt, context):
+def _get_dream_lock():
+    """Return a per-loop asyncio.Lock, keyed on the currently running loop."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None
+    if loop not in _dream_loop_locks:
+        _dream_loop_locks[loop] = asyncio.Lock()
+    return _dream_loop_locks[loop]
+
+
+async def _wait_for_foyer_turn_idle(session, status_url='http://localhost:8765/status?timeout=5', poll_interval_s=2.0, max_wait_s=180.0) -> bool:
+    """Poll Foyer /status until round_table_active is False or max_wait_s elapses."""
+    deadline = asyncio.get_running_loop().time() + max_wait_s
+    while True:
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            return False
+        try:
+            async with session.get(status_url, timeout=5) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    if not data.get('round_table_active', True):
+                        return True
+        except Exception:
+            pass
+        await asyncio.sleep(poll_interval_s)
+
+
+async def remote_brain_think(prompt, context, wait_for_idle=True, poll_interval_s=2.0, max_wait_s=180.0):
     """Refactored to use standard Lab Hub (8765) rather than raw ports."""
     # Note: Hub endpoint changed from /query to /inject in V5 for intent injection
     HUB_URL = "http://localhost:8765/inject"
 
-    try:
-        async with aiohttp.ClientSession() as session:
-            payload = {"query": f"[DREAM_PASS]: {prompt}\n\n[CONTEXT]: {context}"}
-            async with session.post(HUB_URL, json=payload, timeout=300) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    # V5 returns {"status": "QUEUED", "id": "..."}
-                    # We have to wait for the intent to process and appear in the ledger
-                    # but for dreaming, we might prefer a direct node call if possible.
-                    # For now, we utilize the Hub injection and trust the waterfall.
-                    return f"Intent {data.get('id')} queued for synthesis."
-    except Exception as e:
-        return f"Synthesis Error: {e}"
+    async with _get_dream_lock():
+        try:
+            async with aiohttp.ClientSession() as session:
+                payload = {"query": f"[DREAM_PASS]: {prompt}\n\n[CONTEXT]: {context}"}
+                async with session.post(HUB_URL, json=payload, timeout=300) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        # V5 returns {"status": "QUEUED", "id": "..."}
+                        # We have to wait for the intent to process and appear in the ledger
+                        # but for dreaming, we might prefer a direct node call if possible.
+                        # For now, we utilize the Hub injection and trust the waterfall.
+                        if wait_for_idle:
+                            await _wait_for_foyer_turn_idle(session, poll_interval_s=poll_interval_s, max_wait_s=max_wait_s)
+                        return f"Intent {data.get('id')} queued for synthesis."
+        except Exception as e:
+            return f"Synthesis Error: {e}"
 
 
 class DreamManager:
