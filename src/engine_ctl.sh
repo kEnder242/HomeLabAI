@@ -103,11 +103,11 @@ cmd_status() {
 
     local rpc_ok=0
     if [[ -n "$rpc_pid" ]] && kill -0 "$rpc_pid" 2>/dev/null; then
-        if python3 -c "import socket; s=socket.create_connection(('127.0.0.1', 50052), 2); s.close()" 2>/dev/null; then
-            echo "RPC Server (Arc B580) : PID $rpc_pid (ALIVE, TCP :50052 REACHABLE)"
+        if ss -tln 2>/dev/null | grep -q ":50052 " || fuser 50052/tcp >/dev/null 2>&1; then
+            echo "RPC Server (Arc B580) : PID $rpc_pid (ALIVE, :50052 LISTENING)"
             rpc_ok=1
         else
-            echo "RPC Server (Arc B580) : PID $rpc_pid (ZOMBIE — TCP :50052 UNREACHABLE)"
+            echo "RPC Server (Arc B580) : PID $rpc_pid (ZOMBIE — :50052 NOT LISTENING)"
         fi
     else
         echo "RPC Server (Arc B580) : NOT RUNNING"
