@@ -96,6 +96,19 @@ def test_execute_grep_search_pivot_latency():
     print("TEST_EXECUTE_GREP_SEARCH_PIVOT_LATENCY: PASSED")
 
 
+def test_stage1_get_context_does_not_invoke_raw_grep():
+    """[FEAT-683 / SPR-116.11] Stage-1 archive_node.get_context() must stay lightweight and NOT inject AGENTIC_R_GREP_PIVOT into local Brain/Pinky."""
+    import inspect
+    from nodes import archive_node
+
+    src = inspect.getsource(archive_node.get_context)
+    assert "execute_grep_search_pivot(" not in src, (
+        "archive_node.get_context() must not invoke execute_grep_search_pivot(); "
+        "Tier-4 raw-note grep belongs strictly between Brain and Deep Thought per [FEAT-683]."
+    )
+    print("TEST_STAGE1_GET_CONTEXT_DOES_NOT_INVOKE_RAW_GREP: PASSED")
+
+
 if __name__ == "__main__":
     test_anchor_extraction_logic()
     test_query_technical_anchor_extraction_and_hest_grounding()

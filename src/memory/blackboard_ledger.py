@@ -8,7 +8,34 @@ import os
 import time
 import threading
 from enum import Enum
+from pathlib import Path
 from typing import Any
+
+DEFAULT_MAX_HISTORY_TURNS = 10
+DEFAULT_IDLE_TIMEOUT_SECONDS = 900.0
+
+
+def load_session_memory_limits() -> tuple[int, float]:
+    """[FEAT-539 / SPR-112 / SPR-116.10] Load canonical session history limits from lab_accountability_thresholds.json."""
+    config_path = (
+        Path(__file__).resolve().parents[2]
+        / "config"
+        / "lab_accountability_thresholds.json"
+    )
+    max_turns = DEFAULT_MAX_HISTORY_TURNS
+    idle_timeout_s = DEFAULT_IDLE_TIMEOUT_SECONDS
+    if config_path.exists():
+        try:
+            with open(config_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            session_cfg = data.get("session", {}) if isinstance(data, dict) else {}
+            if isinstance(session_cfg.get("max_history_turns"), (int, float)):
+                max_turns = max(1, int(session_cfg["max_history_turns"]))
+            if isinstance(session_cfg.get("idle_timeout_seconds"), (int, float)):
+                idle_timeout_s = max(0.0, float(session_cfg["idle_timeout_seconds"]))
+        except Exception as e:
+            logging.warning(f"[BLACKBOARD] Failed reading session limits from {config_path}: {e}")
+    return max_turns, idle_timeout_s
 
 
 class ContextScope(Enum):
@@ -19,23 +46,67 @@ class ContextScope(Enum):
 
 
 class BlackboardLedger:
-    """[FEAT-523 / FEAT-529] Round Table Blackboard Ledger for inter-turn distillation, bounded context pruning & consensus DNA."""
+    """[FEAT-523 / FEAT-529 / FEAT-539] Round Table Blackboard Ledger for inter-turn distillation, TTL + bounded context pruning & consensus DNA."""
 
-    def __init__(self, max_turns: int = 15):
-        self.max_turns = max_turns
+    def __init__(
+        self,
+        max_turns: int | None = None,
+        idle_timeout_seconds: float | None = None,
+    ):
+        cfg_turns, cfg_ttl = load_session_memory_limits()
+        self.max_turns = cfg_turns if max_turns is None else max_turns
+        self.idle_timeout_seconds = (
+            cfg_ttl if idle_timeout_seconds is None else float(idle_timeout_seconds)
+        )
+        self._next_turn_id: int = 0
         self.bullets: list[dict[str, Any]] = []
         self.consensus_1liners: list[dict[str, Any]] = []
         self.round_table_records: list[dict[str, Any]] = []
         self.archived_bullets: list[dict[str, Any]] = []
         self.archived_consensus: list[dict[str, Any]] = []
 
-    def prune_context(self, max_turns: int | None = None):
-        """[FEAT-523] Bounded context pruning: keep only the most recent N turns in active memory."""
+    def next_turn_id(self) -> int:
+        """[SPR-116.10] Monotonic session turn ID immune to 15-minute round_table_memory decay resets."""
+        self._next_turn_id += 1
+        return self._next_turn_id
+
+    def prune_context(
+        self,
+        max_turns: int | None = None,
+        idle_timeout_seconds: float | None = None,
+        now_ts: float | None = None,
+    ):
+        """[FEAT-523 / FEAT-539] Rolling TTL (900s) + bounded turn-count pruning for active prompt memory."""
+        now = time.time() if now_ts is None else float(now_ts)
+        ttl = (
+            self.idle_timeout_seconds
+            if idle_timeout_seconds is None
+            else float(idle_timeout_seconds)
+        )
+
+        # 1. Rolling idle-window TTL decay (default 900s / 15 min per FEAT-539 & SPR-112)
+        if ttl and ttl > 0:
+            fresh_bullets = []
+            for b in self.bullets:
+                if now - float(b.get("ts", now)) <= ttl:
+                    fresh_bullets.append(b)
+                else:
+                    self.archived_bullets.append(b)
+            self.bullets = fresh_bullets
+
+            fresh_consensus = []
+            for c in self.consensus_1liners:
+                if now - float(c.get("ts", now)) <= ttl:
+                    fresh_consensus.append(c)
+                else:
+                    self.archived_consensus.append(c)
+            self.consensus_1liners = fresh_consensus
+
+        # 2. Distinct-turn window cap (default 10 turns per lab_accountability_thresholds.json:session)
         limit = max_turns if max_turns is not None else self.max_turns
         if not limit or limit <= 0:
             return
 
-        # Find distinct turns across bullets and consensus
         all_turns = sorted(
             set(b["turn"] for b in self.bullets)
             | set(c["turn"] for c in self.consensus_1liners)
@@ -43,7 +114,6 @@ class BlackboardLedger:
         if len(all_turns) > limit:
             cutoff_turn = all_turns[-limit]
 
-            # Archive older bullets
             keep_bullets = []
             for b in self.bullets:
                 if b["turn"] >= cutoff_turn:
@@ -52,7 +122,6 @@ class BlackboardLedger:
                     self.archived_bullets.append(b)
             self.bullets = keep_bullets
 
-            # Archive older consensus lines
             keep_consensus = []
             for c in self.consensus_1liners:
                 if c["turn"] >= cutoff_turn:
@@ -60,6 +129,19 @@ class BlackboardLedger:
                 else:
                     self.archived_consensus.append(c)
             self.consensus_1liners = keep_consensus
+
+        # 3. Entry-count safety belt: even if a legacy caller reuses turn=1 repeatedly, never grow unboundedly
+        max_bullets = limit * 4
+        if len(self.bullets) > max_bullets:
+            overflow = len(self.bullets) - max_bullets
+            self.archived_bullets.extend(self.bullets[:overflow])
+            self.bullets = self.bullets[overflow:]
+
+        max_consensus = limit * 2
+        if len(self.consensus_1liners) > max_consensus:
+            overflow = len(self.consensus_1liners) - max_consensus
+            self.archived_consensus.extend(self.consensus_1liners[:overflow])
+            self.consensus_1liners = self.consensus_1liners[overflow:]
 
     def record_bullet(self, turn: int, author: str, bullet: str):
         self.bullets.append(
@@ -78,7 +160,9 @@ class BlackboardLedger:
         )
         self.prune_context()
 
-    def get_summary(self, turn: int | None = None) -> str:
+    def get_summary(self, turn: int | None = None, now_ts: float | None = None) -> str:
+        # [FEAT-539 / SPR-116.10] Always enforce rolling TTL + turn cap before prompt injection
+        self.prune_context(now_ts=now_ts)
         lines = []
         relevant_bullets = [
             b for b in self.bullets if turn is None or b["turn"] == turn

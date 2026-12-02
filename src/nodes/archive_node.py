@@ -1212,13 +1212,10 @@ async def get_context(
         # [FEAT-450 / Story 58.1] Maximal Marginal Relevance (MMR) Diversity Re-Ranking
         multi_candidates = compute_mmr_ranking(multi_candidates, n_results=n_results)
 
-        # [FEAT-451 / Story 58.2] Autonomous Grep Search Pivot Loop (Agentic-R)
-        if not multi_candidates or (
-            multi_candidates and multi_candidates[0]["distance"] > 0.50
-        ):
-            pivot_evidence = execute_grep_search_pivot(query)
-            if pivot_evidence:
-                combined_context.append(pivot_evidence)
+        # [FEAT-683 / Story 109.9 / SPR-116.11] Stage-1 RAG remains lightweight (Tiers 1-3 summaries/gems)
+        # for the local Brain Gatekeeper & Pinky passes. Tier-4 raw-note Ripgrep hydration
+        # (execute_grep_search_pivot -> <ground_truth_exhaust>) runs exclusively between Brain and
+        # Deep Thought inside cognitive_hub._run_two_mice_handover().
 
         # [FEAT-447] Log vector RAG health telemetry and hit rates
         collection_hits = {}

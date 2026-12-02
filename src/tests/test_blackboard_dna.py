@@ -133,3 +133,51 @@ def test_monotonic_turn_beyond_50_cap(tmp_path):
     assert len(records) == 50
     assert records[0]["turn"] == 5
     assert records[-1]["turn"] == 54
+
+
+def test_blackboard_session_limits_and_15m_ttl_decay():
+    """[FEAT-539 / SPR-112 / SPR-116.10] Verify canonical session limits, 15m TTL expiry, monotonic turn IDs, and repeated-turn safety cap."""
+    import time
+
+    ledger = BlackboardLedgerV2()
+    # Canonical config from lab_accountability_thresholds.json:session
+    assert ledger.max_turns == 10
+    assert ledger.idle_timeout_seconds == 900.0
+
+    # Monotonic turn IDs never reset when round_table_memory decays
+    ids = [ledger.next_turn_id() for _ in range(12)]
+    assert ids == list(range(1, 13))
+
+    # 1. Rolling 15-minute (900s) TTL expiry on get_summary()
+    t0 = time.time()
+    ledger.record_bullet(1, "pinky", "Stale dream bullet from yesterday")
+    ledger.record_consensus(1, "Stale consensus from yesterday")
+    ledger.bullets[-1]["ts"] = t0 - 905.0
+    ledger.consensus_1liners[-1]["ts"] = t0 - 905.0
+
+    ledger.record_bullet(2, "brain", "Fresh active conversation bullet")
+    ledger.record_consensus(2, "Fresh consensus")
+
+    summary = ledger.get_summary(now_ts=t0)
+    assert "Stale dream bullet" not in summary
+    assert "Stale consensus" not in summary
+    assert "Fresh active conversation bullet" in summary
+    assert "Fresh consensus" in summary
+    assert len(ledger.archived_bullets) >= 1
+    assert len(ledger.archived_consensus) >= 1
+
+    # 2. Turn-count pruning keeps at most max_turns (10)
+    ledger2 = BlackboardLedgerV2(max_turns=10, idle_timeout_seconds=900.0)
+    for t in range(1, 16):
+        ledger2.record_bullet(t, "pinky", f"Turn {t} bullet")
+        ledger2.record_consensus(t, f"Turn {t} consensus")
+    assert len({b["turn"] for b in ledger2.bullets}) == 10
+    assert min(b["turn"] for b in ledger2.bullets) == 6
+
+    # 3. Safety belt caps repeated turn=1 callers so memory can never grow unboundedly
+    ledger3 = BlackboardLedgerV2(max_turns=5, idle_timeout_seconds=900.0)
+    for i in range(50):
+        ledger3.record_bullet(1, "brain", f"Repeated turn bullet {i}")
+        ledger3.record_consensus(1, f"Repeated consensus {i}")
+    assert len(ledger3.bullets) <= 20
+    assert len(ledger3.consensus_1liners) <= 10

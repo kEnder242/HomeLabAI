@@ -1617,12 +1617,17 @@ class CognitiveHub:
                 if bb_summary and "[BLACKBOARD_LEDGER]" not in query:
                     query += f"\n\n[BLACKBOARD_LEDGER]:\n{bb_summary}"
             if hasattr(self, "round_table_memory") and self.round_table_memory:
-                # [FEAT-539 / FEAT-455] 15-Minute Window Filter: Exclude stale turns older than 900s
+                # [FEAT-539 / SPR-112 / SPR-116.10] Canonical Rolling Idle-Window Filter (default 900s)
                 now_ts = time.time()
+                ttl_s = getattr(
+                    getattr(self, "blackboard_ledger", None),
+                    "idle_timeout_seconds",
+                    900.0,
+                )
                 recent_turns = []
                 for entry in self.round_table_memory:
                     if isinstance(entry, dict):
-                        if now_ts - entry.get("ts", now_ts) <= 900.0:
+                        if now_ts - entry.get("ts", now_ts) <= ttl_s:
                             recent_turns.append(str(entry.get("text", "")))
                     elif isinstance(entry, str):
                         recent_turns.append(entry)
@@ -2534,7 +2539,14 @@ class CognitiveHub:
         # [FEAT-356 / FEAT-558] Unified Session Ledger: Record turn summary (Sanitized for Auto-Regressive Health)
         clean_user = sanitize_spoken_dialogue(turn)
         turn_ledger = f"User: {clean_user}"
-        turn_num = len(self.round_table_memory) + 1
+        if (
+            hasattr(self, "blackboard_ledger")
+            and self.blackboard_ledger
+            and hasattr(self.blackboard_ledger, "next_turn_id")
+        ):
+            turn_num = self.blackboard_ledger.next_turn_id()
+        else:
+            turn_num = len(self.round_table_memory) + 1
         pinky_res = self.turn_thought_trace.get("pinky")
         if pinky_res:
             clean_pinky = sanitize_spoken_dialogue(str(pinky_res))
@@ -2575,13 +2587,23 @@ class CognitiveHub:
         self.last_user_query = turn
         self.last_triage_payload = dict(t_parsed) if isinstance(t_parsed, dict) else {}
         self.last_full_turn_text = turn_ledger
-        # [FEAT-539 / FEAT-455] 15-Minute Window Filter & 15-Turn Cap
+        # [FEAT-539 / SPR-112 / SPR-116.10] Canonical Idle-Window Filter & Turn Cap (synced with BlackboardLedger)
+        bb_ttl_s = getattr(
+            getattr(self, "blackboard_ledger", None),
+            "idle_timeout_seconds",
+            900.0,
+        )
+        bb_max_turns = getattr(
+            getattr(self, "blackboard_ledger", None),
+            "max_turns",
+            10,
+        )
         self.round_table_memory = [
             m for m in self.round_table_memory
-            if not isinstance(m, dict) or (now_ts - m.get("ts", now_ts) <= 900.0)
+            if not isinstance(m, dict) or (now_ts - m.get("ts", now_ts) <= bb_ttl_s)
         ]
-        if len(self.round_table_memory) > 15:
-            self.round_table_memory = self.round_table_memory[-15:]
+        if bb_max_turns and len(self.round_table_memory) > bb_max_turns:
+            self.round_table_memory = self.round_table_memory[-bb_max_turns:]
         t_judgment_elapsed = max(0.001, round(time.perf_counter() - t0_start, 3))
 
         # [FEAT-525] Live Round Table Elapsed Time & Blackboard Telemetry Bridge
