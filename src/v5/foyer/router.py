@@ -236,7 +236,7 @@ def resolve_thought_url():
             ip_hint = host_cfg.get("ip_hint", "127.0.0.1")
             proto = host_cfg.get("protocol") or infra.get("nodes", {}).get("thought", {}).get("protocol", "OLLAMA")
             if str(proto).upper() == "OPENAI" or "air" in str(primary).lower():
-                port = host_cfg.get("primary_port") or host_cfg.get("mlx_port") or 8000
+                port = host_cfg.get("headroom_port") or host_cfg.get("primary_port") or host_cfg.get("mlx_port") or 8002
                 path = "/v1/models"
             else:
                 port = host_cfg.get("ollama_port", 11434)

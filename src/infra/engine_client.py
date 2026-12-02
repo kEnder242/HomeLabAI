@@ -78,7 +78,7 @@ def load_engine_seats() -> list[dict[str, Any]]:
             "name": "M5_AIR",
             "host": "192.168.1.46",
             "fallback_hosts": ["100.101.45.10", "jasons-macbook-air"],
-            "port": 8000,
+            "port": 8002,
             "protocol": "OPENAI",
             "probe_path": "/v1/models",
             "probe_payload": None,
