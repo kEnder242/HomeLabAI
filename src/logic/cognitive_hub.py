@@ -3519,14 +3519,9 @@ class CognitiveHub:
             '  - "BRAIN": User explicitly calls out Brain or Deep Thought.\n'
             '  - "MICE": User explicitly addresses both/group.\n'
             '  - "SYSTEM": User addresses meta/supervisor engine.\n'
-            "• CORE ARCHETYPES (vibe & domain):\n"
-            '  1. META: Discussions about our homelab environment, system architecture, and resident runtime -> vibe="META", domain="lab_internal".\n'
-            '  2. SUPERVISORY: Operational feedback and critique about the lab itself -> vibe="SUPERVISORY", domain="feedback".\n'
-            '  3. WYWO: Jason returns or checks in and invites the mice to share recent conversations, overnight dream activity, standup updates, background discoveries, or their recent wellbeing -> vibe="WYWO", domain="dream_stream".\n'
-            '  4. HISTORICAL: Questions on past career / hardware projects or specific years -> vibe="HISTORICAL", domain="work_history".\n'
-            '  5. OPERATIONAL: Live system metrics, GPU VRAM, power caps, temperatures -> vibe="OPERATIONAL", domain="exp_tlm".\n'
-            '  6. FORENSIC: Crash dumps, stack traces, kernel panics, bug post-mortems -> vibe="FORENSIC", domain="forensics".\n'
-            '  7. TECHNICAL: Engineering specs, CLaRa-DNA, behavioral cards, and lab protocols -> vibe="TECHNICAL", domain="dna".\n'
+            "• ORTHOGONAL AXES (`VIBE-020` — select `vibe` and `domain` independently):\n"
+            "  - `vibe` (Conversational Mode / Stance): CASUAL (informal/social), UNCLEAR (fragment awaiting subject), WYWO (Jason returns or checks in inviting the mice to share recent conversations, overnight dream activity, standup updates, discoveries, or wellbeing), HISTORICAL (retrospective career inquiry), OPERATIONAL (live right-now status check), FORENSIC (crash/root-cause investigation), META (fourth-wall lab reflection), SUPERVISORY (direct lab coaching), TECHNICAL (mechanistic deep-dive), SOCRATIC (design-philosophy trade-offs).\n"
+            "  - `domain` (Subject Matter / Knowledge Substrate): social, unclear, dream_stream, work_history, exp_tlm, exp_bkm, exp_for, lab_internal, feedback, standard.\n"
             "• SCALAR RUBRIC:\n"
             "  - casual (0.0-1.0: 0.8+ greeting/banter, 0.4-0.7 conversational/meta, 0.0-0.3 direct technical/command).\n"
             "  - intrigue (0.0-1.0: 0.7+ architectural/systemic exploration, 0.4-0.6 standard tech, 0.0-0.2 routine).\n"

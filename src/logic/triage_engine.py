@@ -392,6 +392,7 @@ _TRIAGE_SCHEMA: dict[str, Any] = {
                     "enum": [
                         "SOCRATIC",
                         "FORENSIC",
+                        "HISTORICAL",
                         "CHRONICLE",
                         "RETROSPECTIVE",
                         "ARCHITECTURAL",
@@ -412,6 +413,7 @@ _TRIAGE_SCHEMA: dict[str, Any] = {
                 "domain": {
                     "type": "string",
                     "enum": [
+                        "social",
                         "exp_tlm",
                         "exp_bkm",
                         "exp_for",
@@ -505,19 +507,30 @@ class TriageEngine:
             f"[MODE]: UNIFIED PRE-REFLECTION & TRIAGE (Runtime: Acme Lab, Date: {now_str}, Current Year: 2026)\n"
             + _BRAIN_PERSONA_SPEC
             + "\n"
-            "Translate user primer into its canonical archetype vibe, domain, addressed_to, is_continuation, and continuous interest scalars (casual, intrigue, importance) purely via semantic understanding.\n"
-            "• Temporal Precedence Invariant: Explicit past years (2005-2025) and historical silicon platforms strictly take precedence over telemetry nouns -> vibe: 'HISTORICAL', domain: 'work_history'.\n"
-            "• Present Tense Invariant: Live host/GPU sensor status, active daemons, thermals, and VRAM right now -> vibe: 'OPERATIONAL', domain: 'exp_tlm'.\n\n"
-            "Canonical 9 Vibes (emit the matching archetype name as the `vibe` field):\n"
-            "  * CASUAL: Pure greeting or brief social pleasantry with zero lab topic -> vibe: 'CASUAL', domain: 'social' (Zero RAG).\n"
-            "  * UNCLEAR: Vague command or underspecified fragment awaiting a concrete subject -> vibe: 'UNCLEAR', domain: 'unclear' (Zero RAG).\n"
-            "  * WYWO: Jason returns or checks in and invites the mice to share recent conversations, overnight dream activity, standup updates, background discoveries, or their recent wellbeing -> vibe: 'WYWO', domain: 'dream_stream'.\n"
-            "  * HISTORICAL: Past career project, silicon platform, or dated year (2005-2025) -> domain: 'work_history'.\n"
-            "  * OPERATIONAL: Live right-now status check on current 2026 lab machines, daemons, load, VRAM, temps, or power draw -> domain: 'exp_tlm'.\n"
-            "  * FORENSIC: Crash dump, timeout failure, stack trace, kernel panic, OOM event, or error post-mortem -> domain: 'exp_for'.\n"
-            "  * META: Behavioral critique, coaching, or Fourth-Wall supervision about the mice's own prompts, personas, or turn behavior -> domain: 'feedback' or 'lab_internal'.\n"
-            "  * TECHNICAL: How-it-works question or metric/benchmark comparison on silicon mechanics, protocols, algorithms, or code -> domain: 'exp_tlm' or 'exp_bkm'.\n"
-            "  * SOCRATIC: Conceptual 'why' or 'should we' design-philosophy and architectural trade-off inquiry -> domain: 'standard'.\n\n"
+            "Translate user primer into orthogonal coordinates — `vibe` (conversational stance/mode) and `domain` (subject matter/knowledge substrate) — plus `addressed_to`, `is_continuation`, and continuous scalars (`casual`, `intrigue`, `importance`) purely via semantic understanding.\n"
+            "• Orthogonality Invariant (`VIBE-020`): Select `vibe` and `domain` independently; any stance can pair with any topic.\n"
+            "• Temporal Precedence Invariant: Explicit past years (2005-2025) and prior silicon platforms resolve `domain` to 'work_history'; live 2026 host/GPU sensor metrics resolve `domain` to 'exp_tlm'.\n\n"
+            "Axis 1 — `vibe` (Conversational Mode / Stance):\n"
+            "  * CASUAL: Pure greeting, light banter, or informal conversational stance.\n"
+            "  * UNCLEAR: Vague command or underspecified fragment awaiting a concrete subject.\n"
+            "  * WYWO: Jason returns or checks in and invites the mice to share recent conversations, overnight dream activity, standup updates, background discoveries, or their recent wellbeing.\n"
+            "  * HISTORICAL: Retrospective inquiry recounting past career eras, prior silicon platforms, or dated history (2005-2025).\n"
+            "  * OPERATIONAL: Live right-now status check on active 2026 lab machines, daemons, load, VRAM, thermals, or power draw.\n"
+            "  * FORENSIC: Root-cause investigation of crash dumps, timeout failures, stack traces, kernel panics, or OOM events.\n"
+            "  * META: Fourth-wall reflection, coaching, or architectural discussion about the lab runtime, prompts, or personas.\n"
+            "  * TECHNICAL: Mechanistic how-it-works analysis or benchmark comparison on silicon internals, protocols, algorithms, or code.\n"
+            "  * SOCRATIC: Conceptual design-philosophy inquiry weighing architectural trade-offs and first principles.\n\n"
+            "Axis 2 — `domain` (Subject Matter / Knowledge Substrate):\n"
+            "  * social: Pure greeting or social pleasantry carrying zero lab topic.\n"
+            "  * unclear: Underspecified topic awaiting clarification.\n"
+            "  * dream_stream: Overnight dream synthesis, recent lab conversations, or standup recaps from Jason's absence.\n"
+            "  * work_history: 18-year career archive, prior silicon platforms, or dated 2005-2025 engineering notes.\n"
+            "  * exp_tlm: Live hardware telemetry, GPU thermals, power caps, VRAM, and performance benchmarks.\n"
+            "  * exp_bkm: Lab best-known methods, protocols, design standards, and CLaRa DNA guidelines.\n"
+            "  * exp_for: Crash dumps, error traces, kernel panics, and failure post-mortems.\n"
+            "  * lab_internal: Homelab topology, resident daemons, orchestration runtime, and repo architecture.\n"
+            "  * feedback: Direct behavioral coaching, critique, or tuning guidance for the mice.\n"
+            "  * standard: General engineering or cross-cutting topic spanning multiple stores.\n\n"
             "ADDRESSED_TO Rules (Explicit Entity Naming Only):\n"
             "  * 'NONE': Default when user does NOT explicitly name a character.\n"
             "  * 'PINKY': User explicitly addresses Pinky by name.\n"
