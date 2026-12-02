@@ -1,0 +1,58 @@
+#!/bin/sh
+# [LAB-120 / SPR-116.15] Permanent Ubuntu initramfs post-update hook.
+# Automatically re-prepends /boot/acpi_override.cpio (patched Z87 DSDT rev 0x32
+# with 472GB 64-bit MMIO window for Intel Arc B580 16GB ReBAR) ahead of any
+# newly built initrd so apt/unattended-upgrades update-initramfs never silently
+# strips ReBAR again.
+#
+# Installed at: /etc/initramfs/post-update.d/99-acpi-override-rebar
+# Invoked by:   /usr/sbin/update-initramfs via run-parts --arg="$version" --arg="$initramfs"
+
+set -eu
+
+KVER="${1:-}"
+INITRD="${2:-}"
+ACPI_CPIO="/boot/acpi_override.cpio"
+
+if [ -z "$INITRD" ] || [ ! -f "$INITRD" ]; then
+    exit 0
+fi
+
+if [ ! -s "$ACPI_CPIO" ]; then
+    echo "99-acpi-override-rebar: WARNING: $ACPI_CPIO missing or empty; skipping ACPI DSDT prepend for $INITRD" >&2
+    exit 0
+fi
+
+# Idempotency check: skip if the leading early CPIO already carries DSDT.aml
+if cpio -it < "$INITRD" 2>/dev/null | grep -qx 'kernel/firmware/acpi/DSDT.aml'; then
+    echo "99-acpi-override-rebar: $INITRD already contains ACPI DSDT override; skipping."
+    exit 0
+fi
+
+TMP_INITRD="${INITRD}.acpi_override_tmp.$$"
+trap 'rm -f "$TMP_INITRD"' EXIT
+
+ORIG_SIZE=$(stat -c %s "$INITRD")
+CPIO_SIZE=$(stat -c %s "$ACPI_CPIO")
+EXPECTED_SIZE=$((ORIG_SIZE + CPIO_SIZE))
+
+cat "$ACPI_CPIO" "$INITRD" > "$TMP_INITRD"
+NEW_SIZE=$(stat -c %s "$TMP_INITRD")
+
+if [ "$NEW_SIZE" -ne "$EXPECTED_SIZE" ]; then
+    echo "99-acpi-override-rebar: ERROR: size mismatch ($NEW_SIZE != $EXPECTED_SIZE); aborting without touching $INITRD" >&2
+    exit 1
+fi
+
+if ! cpio -it < "$TMP_INITRD" 2>/dev/null | grep -qx 'kernel/firmware/acpi/DSDT.aml'; then
+    echo "99-acpi-override-rebar: ERROR: DSDT.aml verification failed on $TMP_INITRD; aborting." >&2
+    exit 1
+fi
+
+chmod --reference="$INITRD" "$TMP_INITRD"
+chown --reference="$INITRD" "$TMP_INITRD"
+mv -f "$TMP_INITRD" "$INITRD"
+trap - EXIT
+
+echo "99-acpi-override-rebar: Prepended $ACPI_CPIO (${CPIO_SIZE}B) to $INITRD (kernel ${KVER:-unknown}, total ${NEW_SIZE}B)."
+exit 0

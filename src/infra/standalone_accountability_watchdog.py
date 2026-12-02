@@ -571,6 +571,78 @@ def _parse_proc_meminfo_swap():
     return None, None
 
 
+ARC_B580_PCI_RESOURCE = Path("/sys/bus/pci/devices/0000:03:00.0/resource")
+ARC_B580_MIN_BAR2_BYTES = 16 * 1024 * 1024 * 1024  # 16 GiB full ReBAR [LAB-120]
+
+
+def check_arc_b580_rebar():
+    """Check 10 [LAB-120 / SPR-116.15]: Verify Intel Arc B580 BAR2 is >= 16 GiB (full ReBAR).
+
+    Prevents silent 6.5x prefill regressions when update-initramfs overwrites
+    /boot/initrd.img-* without prepending /boot/acpi_override.cpio.
+    """
+    res_path = ARC_B580_PCI_RESOURCE
+    if not res_path.exists():
+        # Dynamic fallback by PCI vendor/device ID (0x8086:0xe20b)
+        pci_root = Path("/sys/bus/pci/devices")
+        if pci_root.exists():
+            for dev in pci_root.iterdir():
+                try:
+                    if (
+                        (dev / "vendor").read_text().strip().lower() == "0x8086"
+                        and (dev / "device").read_text().strip().lower() == "0xe20b"
+                    ):
+                        res_path = dev / "resource"
+                        break
+                except OSError:
+                    continue
+
+    if not res_path.exists():
+        return {
+            "name": "Arc B580 ReBAR (16GB BAR2)",
+            "passed": False,
+            "detail": f"Arc B580 PCI resource not found ({res_path})",
+            "bar2_mb": 0.0,
+        }
+
+    try:
+        lines = [ln.strip() for ln in res_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        if len(lines) < 3:
+            return {
+                "name": "Arc B580 ReBAR (16GB BAR2)",
+                "passed": False,
+                "detail": f"Unexpected PCI resource table format in {res_path}",
+                "bar2_mb": 0.0,
+            }
+        parts = lines[2].split()
+        start = int(parts[0], 16)
+        end = int(parts[1], 16)
+        bar2_bytes = (end - start + 1) if end > start else 0
+        bar2_mb = round(bar2_bytes / (1024 * 1024), 1)
+        passed = bar2_bytes >= ARC_B580_MIN_BAR2_BYTES
+        if passed:
+            detail = f"BAR2={bar2_mb / 1024:.1f} GiB (16GB ReBAR active)"
+        else:
+            detail = (
+                f"SMALL BAR DETECTED: BAR2={bar2_mb:.0f} MiB (< 16 GiB) — "
+                "re-run /etc/initramfs/post-update.d/99-acpi-override-rebar and reboot [LAB-120]"
+            )
+        return {
+            "name": "Arc B580 ReBAR (16GB BAR2)",
+            "passed": passed,
+            "detail": detail,
+            "bar2_mb": bar2_mb,
+        }
+    except Exception as e:
+        return {
+            "name": "Arc B580 ReBAR (16GB BAR2)",
+            "passed": False,
+            "detail": f"Failed to read Arc B580 BAR2 resource: {e}",
+            "bar2_mb": 0.0,
+        }
+
+
+
 def check_morning_round_table(run_live: bool = True):
     """Check 7: Synthetic Morning Round Table Accountability Probe."""
     if run_live:
@@ -747,6 +819,11 @@ def audit_and_emit_digest(run_live_probe: bool = True):
             "[SWAP_PRESSURE] Swap utilization at %.1f%% - high memory pressure detected",
             c_swap["swap_utilization_pct"]
         )
+
+    c_rebar = check_arc_b580_rebar()
+    checks.append(c_rebar)
+    if not c_rebar["passed"]:
+        discrepancies.append(c_rebar["detail"])
 
     # Determine overall status
     passed_count = sum(1 for c in checks if c["passed"])

@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from infra.standalone_accountability_watchdog import (
     audit_and_emit_digest,
+    check_arc_b580_rebar,
     check_foyer_and_vram,
     check_subconscious_dreaming,
     check_gpu_power_clamp,
@@ -72,17 +73,18 @@ def test_audit_and_emit_digest(tmp_path):
          patch("infra.standalone_accountability_watchdog.check_subconscious_dreaming", return_value={"name": "Dreams", "passed": True, "detail": "OK"}), \
          patch("infra.standalone_accountability_watchdog.check_morning_round_table", return_value={"name": "Probe", "passed": True, "detail": "OK"}), \
          patch("infra.standalone_accountability_watchdog.check_swap_pressure", return_value={"name": "Swap", "passed": True, "detail": "OK", "swap_utilization_pct": 10.0, "swap_peak_mb": 100.0, "swap_current_mb": 10.0}), \
+         patch("infra.standalone_accountability_watchdog.check_arc_b580_rebar", return_value={"name": "ReBAR", "passed": True, "detail": "BAR2=16.0 GiB", "bar2_mb": 16384.0}), \
          patch("infra.standalone_accountability_watchdog.check_sanitization_tripwire", return_value={"name": "Sanitization", "passed": True, "detail": "OK"}):
 
         digest = audit_and_emit_digest(run_live_probe=False)
         assert digest["overall_status"] == "PASS"
-        assert digest["passed_checks"] == 9
+        assert digest["passed_checks"] == 10
         # [Story 971] Single canonical home: digest AND ledger live only under field_notes/data
         assert (out_dir / "daily_accountability_digest.json").exists()
         assert (out_dir / "accountability_ledger.jsonl").exists()
         ledger_entry = json.loads((out_dir / "accountability_ledger.jsonl").read_text().strip())
         assert ledger_entry["overall_status"] == "PASS"
-        assert ledger_entry["passed_checks"] == 9 and ledger_entry["total_checks"] == 9
+        assert ledger_entry["passed_checks"] == 10 and ledger_entry["total_checks"] == 10
         assert ledger_entry["discrepancies"] == []
         assert not (tmp_path / "www_deploy").exists()
 
@@ -130,11 +132,12 @@ def test_swap_telemetry(tmp_path):
              patch("infra.standalone_accountability_watchdog.check_subconscious_dreaming", return_value={"name": "Dreams", "passed": True, "detail": "OK"}), \
              patch("infra.standalone_accountability_watchdog.check_morning_round_table", return_value={"name": "Probe", "passed": True, "detail": "OK"}), \
              patch("infra.standalone_accountability_watchdog.check_swap_pressure", return_value={"name": "Swap", "passed": True, "detail": "High swap", "swap_utilization_pct": 85.0, "swap_peak_mb": 900.0, "swap_current_mb": 850.0}), \
+             patch("infra.standalone_accountability_watchdog.check_arc_b580_rebar", return_value={"name": "ReBAR", "passed": True, "detail": "BAR2=16.0 GiB", "bar2_mb": 16384.0}), \
              patch("infra.standalone_accountability_watchdog.check_sanitization_tripwire", return_value={"name": "Sanitization", "passed": True, "detail": "OK"}), \
              patch("infra.standalone_accountability_watchdog.logger.warning") as mock_warn:
         digest = audit_and_emit_digest(run_live_probe=False)
         assert digest["overall_status"] == "PASS"
-        assert digest["passed_checks"] == 9
+        assert digest["passed_checks"] == 10
         assert mock_warn.called
         assert "Swap utilization at %.1f%%" in mock_warn.call_args[0][0]
         assert mock_warn.call_args[0][1] == 85.0
@@ -187,3 +190,33 @@ def test_sanitization_tripwire(tmp_path):
         assert len(res["escaped_entries"]) == 1
         assert res["escaped_entries"][0]["field"] == "UNKNOWN"
         assert res["escaped_entries"][0]["matched_rules"] == ["rule_password_prompt"]
+
+
+def test_arc_b580_rebar_check(tmp_path):
+    """[LAB-120 / SPR-116.15] Verify 16 GiB BAR2 passes and 256 MiB Small BAR fails loudly."""
+    res_file = tmp_path / "resource"
+
+    # Case 1: Full 16 GiB ReBAR (0xc00000000 .. 0xfffffffff)
+    res_file.write_text(
+        "0x00000000ec000000 0x00000000ecffffff 0x0000000000140204\n"
+        "0x0000000000000000 0x0000000000000000 0x0000000000000000\n"
+        "0x0000000c00000000 0x0000000fffffffff 0x000000000014220c\n"
+    )
+    with patch("infra.standalone_accountability_watchdog.ARC_B580_PCI_RESOURCE", res_file):
+        res = check_arc_b580_rebar()
+        assert res["passed"] is True
+        assert res["bar2_mb"] == 16384.0
+        assert "16.0 GiB" in res["detail"]
+
+    # Case 2: Small BAR regression (256 MiB: 0xd0000000 .. 0xdfffffff)
+    res_file.write_text(
+        "0x00000000ec000000 0x00000000ecffffff 0x0000000000140204\n"
+        "0x0000000000000000 0x0000000000000000 0x0000000000000000\n"
+        "0x00000000d0000000 0x00000000dfffffff 0x000000000014220c\n"
+    )
+    with patch("infra.standalone_accountability_watchdog.ARC_B580_PCI_RESOURCE", res_file):
+        res = check_arc_b580_rebar()
+        assert res["passed"] is False
+        assert res["bar2_mb"] == 256.0
+        assert "SMALL BAR DETECTED" in res["detail"]
+

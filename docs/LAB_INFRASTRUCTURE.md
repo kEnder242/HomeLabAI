@@ -582,6 +582,23 @@
   * GRUB default entry 0 maintained (`Ubuntu 24.04.4 LTS` on `6.14.0-36-generic`).
   * Backup fallback initrd preserved at `/boot/initrd.img-6.14.0-36-generic.bak`.
   * Sourced into Google Doc ReBAR ledger: `ENGINEERING_LEDGER_Z87_REBAR` (`1MeEjvUt1k01S-JwLssM-j_Xoq4BFwfbvY6z3AU50sTc`), Section 25.
+* **Permanent `update-initramfs` Persistence & Watchdog Sentinel (Dec 2, 2026 — Sprint 116.15 Post-Mortem)**:
+  * **Incident (Nov 30 13:29 PST Regression)**: `update-initramfs` regenerated `/boot/initrd.img-6.14.0-36-generic`, silently overwriting the manual Nov 4 prepend and dropping `/boot/acpi_override.cpio`. Rebooting at `Nov 30 13:36` booted stock BIOS DSDT rev `0x31` (`arc-rebar: skip reason=no-mmio-window-above-4g`, `xe: Small BAR device`, BAR2 `256 MiB` instead of `16 GiB`). Vulkan inference still functioned via `xe`'s small-BAR page bounce path, but local `:8088` prefill collapsed **6.5×** (`12.8s -> 83.2s`, `~25 t/s`) and triggered Dec 1 `xe` 5s GT0 `vk::DeviceLostError` timeouts.
+  * **Permanent Fix**: Installed idempotent, atomic Ubuntu initramfs post-update hook at `/etc/initramfs/post-update.d/99-acpi-override-rebar` (version-controlled source: `HomeLabAI/docs/99-acpi-override-rebar`), invoked automatically by `/usr/sbin/update-initramfs` (`run-parts --arg="$version" --arg="$initramfs"`) on every kernel or initramfs rebuild. Verified re-prepended (`60,928B` + `77,091,276B` = `77,152,204B`) and idempotent on repeat runs.
+  * **Automated Regression Sentinel**: Added `check_arc_b580_rebar()` (Check 10) to `HomeLabAI/src/infra/standalone_accountability_watchdog.py` (unit-tested in `HomeLabAI/src/tests/test_standalone_accountability_watchdog.py`), reading `/sys/bus/pci/devices/0000:03:00.0/resource` BAR2 and alerting loudly if BAR2 ever drops below `16 GiB`.
+  * **Authoritative Scripts & Files Inventory (ReBAR Stack)**:
+    * `/boot/acpi_override.cpio` — Uncompressed early CPIO archive containing patched DSDT rev `0x32` (`kernel/firmware/acpi/DSDT.aml`, 472GB 64-bit MMIO window).
+    * `/etc/initramfs/post-update.d/99-acpi-override-rebar` — Permanent Ubuntu `update-initramfs` hook (canonical repo copy: `HomeLabAI/docs/99-acpi-override-rebar`).
+    * `/etc/initramfs-tools/scripts/init-premount/arc-rebar` — Root-port `00:01.0` remove/rescan hook (Rod Burlamaqui's `Intel-ARC-Rebar`).
+    * `/etc/initramfs-tools/scripts/init-top/force_arc_rebar` — Early initramfs Arc ReBAR trigger.
+    * `/boot/initrd.img-6.14.0-36-generic` (active, with early DSDT CPIO) & `/boot/initrd.img-6.14.0-36-generic.bak` (untouched Nov 4 fallback).
+    * `/etc/default/grub` — `GRUB_DEFAULT=0`, `GRUB_CMDLINE_LINUX_DEFAULT="pci=realloc panic=10"`.
+    * `/etc/udev/rules.d/71-arc-b580-pm.rules` — Keeps Arc B580 (`0x8086:0xe20b`) PCIe PM `on` and sets `xe` GuC `job_timeout_ms=10000` / `preempt_timeout_us=10000000` (kernel max).
+    * `HomeLabAI/src/infra/standalone_accountability_watchdog.py` (`check_arc_b580_rebar()`) — Daily 06:00 AM BAR2 ≥ 16 GiB watchdog check.
+  * **Post-Reboot / Post-Update Verification Commands**:
+    * `lspci -vv -s 03:00.0 | grep "Region 2"` (expect `[size=16G]`, NOT `[size=256M]`)
+    * `journalctl -k -b | grep -iE "ACPI: DSDT|arc-rebar|Small BAR|BAR 2"` (expect DSDT rev `00000032` and zero `Small BAR device`)
+    * `cpio -it < /boot/initrd.img-$(uname -r) 2>/dev/null` (expect `kernel/firmware/acpi/DSDT.aml`)
 
 ---
 
