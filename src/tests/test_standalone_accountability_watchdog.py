@@ -220,3 +220,33 @@ def test_arc_b580_rebar_check(tmp_path):
         assert res["bar2_mb"] == 256.0
         assert "SMALL BAR DETECTED" in res["detail"]
 
+
+def test_ignition_server_start_silicon_rebar_no_green_lie():
+    """[LAB-120 / SPR-116.15] IgnitionManager flips OPERATIONAL -> DEGRADED on Small BAR."""
+    from v5.ignition.manager import IgnitionManager
+
+    mgr = IgnitionManager()
+    mgr.status.state = "OPERATIONAL"
+    with patch(
+        "infra.standalone_accountability_watchdog.check_arc_b580_rebar",
+        return_value={"name": "ReBAR", "passed": False, "detail": "SMALL BAR DETECTED: BAR2=256 MiB", "bar2_mb": 256.0},
+    ), patch("os.path.exists", return_value=False), patch.object(mgr, "record_pager") as mock_pager:
+        out = mgr.verify_silicon_rebar_and_initrd()
+        assert out["silicon_health"] == "DEGRADED"
+        assert mgr.status.state == "DEGRADED"
+        assert len(mgr.silicon_warnings) == 1
+        assert mock_pager.called
+
+    # Nominal 16 GiB keeps OPERATIONAL
+    mgr2 = IgnitionManager()
+    mgr2.status.state = "OPERATIONAL"
+    with patch(
+        "infra.standalone_accountability_watchdog.check_arc_b580_rebar",
+        return_value={"name": "ReBAR", "passed": True, "detail": "BAR2=16.0 GiB", "bar2_mb": 16384.0},
+    ), patch("os.path.exists", return_value=False):
+        out2 = mgr2.verify_silicon_rebar_and_initrd()
+        assert out2["silicon_health"] == "NOMINAL"
+        assert mgr2.status.state == "OPERATIONAL"
+        assert mgr2.silicon_warnings == []
+
+

@@ -90,6 +90,76 @@ class IgnitionManager:
         self.recovery_in_progress = False
         self._ignition_lock = asyncio.Lock()
         self._consecutive_engine_misses = 0
+        # [LAB-120 / SPR-116.15] Server-start silicon sanity state (zero green lies)
+        self.silicon_health = "UNKNOWN"
+        self.arc_rebar_gb = None
+        self.silicon_warnings = []
+
+    def verify_silicon_rebar_and_initrd(self) -> dict:
+        """[LAB-120 / SPR-116.15] Run Arc B580 ReBAR + next-boot initrd DSDT check on every server start.
+
+        Sets self.status.state = 'DEGRADED' (never green-lying OPERATIONAL) if live BAR2 < 16 GiB,
+        and populates self.silicon_warnings for status.json / status.html Discrepancy Sentry.
+        """
+        warnings = []
+        rebar_ok = True
+        rebar_gb = None
+
+        # 1. Live Arc B580 BAR2 >= 16 GiB check
+        try:
+            from infra.standalone_accountability_watchdog import check_arc_b580_rebar
+
+            res = check_arc_b580_rebar()
+            bar2_mb = float(res.get("bar2_mb", 0.0) or 0.0)
+            rebar_gb = round(bar2_mb / 1024.0, 2)
+            rebar_ok = bool(res.get("passed", False))
+            if not rebar_ok:
+                msg = f"[SILICON_REGRESSION] {res.get('detail', 'Arc B580 Small BAR detected')}"
+                warnings.append(msg)
+                logging.error(f"[IGNITION] {msg}")
+                self.record_pager(msg, severity="CRITICAL", source="IgnitionManager")
+        except Exception as e:
+            logging.debug(f"[IGNITION] Arc B580 ReBAR startup check skipped: {e}")
+
+        # 2. Pre-reboot initrd DSDT check (only on hosts carrying /boot/acpi_override.cpio)
+        try:
+            if os.path.exists("/boot/acpi_override.cpio"):
+                kver = os.uname().release
+                initrd_path = f"/boot/initrd.img-{kver}"
+                if os.path.exists(initrd_path):
+                    with open(initrd_path, "rb") as f_in:
+                        proc = subprocess.run(
+                            ["cpio", "-it"],
+                            stdin=f_in,
+                            capture_output=True,
+                            text=True,
+                            timeout=5,
+                        )
+                    has_dsdt = "kernel/firmware/acpi/DSDT.aml" in (proc.stdout or "").splitlines()
+                    if not has_dsdt:
+                        msg = (
+                            f"[SILICON_REGRESSION] Next-boot {initrd_path} is missing "
+                            "kernel/firmware/acpi/DSDT.aml — run /etc/initramfs/post-update.d/99-acpi-override-rebar before rebooting [LAB-120]"
+                        )
+                        warnings.append(msg)
+                        logging.warning(f"[IGNITION] {msg}")
+                        self.record_pager(msg, severity="WARNING", source="IgnitionManager")
+        except Exception as e:
+            logging.debug(f"[IGNITION] Next-boot initrd DSDT check skipped: {e}")
+
+        self.arc_rebar_gb = rebar_gb
+        self.silicon_warnings = warnings
+        self.silicon_health = "DEGRADED" if (not rebar_ok or warnings) else "NOMINAL"
+
+        if not rebar_ok and self.status.state == "OPERATIONAL":
+            self.status.state = "DEGRADED"
+
+        return {
+            "silicon_health": self.silicon_health,
+            "arc_rebar_gb": self.arc_rebar_gb,
+            "silicon_warnings": list(self.silicon_warnings),
+            "rebar_ok": rebar_ok,
+        }
 
     def record_pager(self, message, severity="INFO", source="LabAttendant"):
         """[Task 9.9] Centralized Pager Logging."""
@@ -225,9 +295,10 @@ class IgnitionManager:
                     self.status.vocal = True
                     self.operational_start_time = time.time()
                     self.recovery_in_progress = False
+                    self.verify_silicon_rebar_and_initrd()
                     self.update_status_file()
                     logging.info(
-                        "[IGNITION] [FEAT-125] vLLM already active on port 8088. Warm-start transition to OPERATIONAL."
+                        f"[IGNITION] [FEAT-125] vLLM already active on port 8088. Warm-start transition to {self.status.state} (silicon={self.silicon_health})."
                     )
                     return True
         except Exception:
@@ -424,7 +495,8 @@ class IgnitionManager:
             self.status.vocal = True
             self.operational_start_time = time.time()
             self.recovery_in_progress = False
-            logging.info("[IGNITION] Physical silicon is READY.")
+            self.verify_silicon_rebar_and_initrd()
+            logging.info(f"[IGNITION] Physical silicon is READY (state={self.status.state}, silicon={self.silicon_health}).")
 
             # [FEAT-629 / BKM-066] Verify active inference engine on port 8088 and report status to Pager
             try:
@@ -581,6 +653,15 @@ class IgnitionManager:
 
         try:
             payload = self.status.to_dict()
+            # [LAB-120 / SPR-116.15] Expose silicon ReBAR/initrd health to status.json & status.html (zero green lies)
+            payload["silicon_health"] = self.silicon_health
+            payload["arc_rebar_gb"] = self.arc_rebar_gb
+            payload["silicon_warnings"] = list(self.silicon_warnings)
+            if isinstance(payload.get("vitals"), dict):
+                payload["vitals"]["silicon_health"] = self.silicon_health
+                payload["vitals"]["arc_rebar_gb"] = self.arc_rebar_gb
+                if self.silicon_health == "DEGRADED" and payload["vitals"].get("mode") == "OPERATIONAL":
+                    payload["vitals"]["mode"] = "DEGRADED"
             try:
                 from infra.live_telemetry import merge_live_benchmarks
 
