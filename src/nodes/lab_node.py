@@ -28,7 +28,7 @@ LAB_SYSTEM_PROMPT = (
     "7. INFERRED INTENT: Output a concise 3–6 word action slug (e.g. 'greeting', 'tune_triage_scalars', 'query_thermal_telemetry', 'critique_response_verbosity').\n"
     "8. DECOUPLED ARCHETYPE GROUNDING (vibe & domain):\n"
     "   • CASUAL: Conversational pleasantry ('hi', 'hello', 'good morning') -> (vibe='CASUAL', domain='unknown')\n"
-    "   • WYWO: Inquiries on what happened while user was away or standup briefs -> (vibe='WYWO', domain='acme_lab_history')\n"
+    "   • WYWO: Jason returns or checks in and invites the mice to share recent conversations, overnight dream activity, standup updates, background discoveries, or their recent wellbeing -> (vibe='WYWO', domain='dream_stream')\n"
     "   • HISTORICAL: Questions on past Intel/career projects or specific years -> (vibe='HISTORICAL', domain='work_history')\n"
     "   • OPERATIONAL: Live system metrics, GPU VRAM, power caps, temperatures, sensors -> (vibe='OPERATIONAL', domain='exp_tlm')\n"
     "   • FORENSIC: Crash dumps, stack traces, kernel panics, OOM logs -> (vibe='FORENSIC', domain='exp_for')\n"

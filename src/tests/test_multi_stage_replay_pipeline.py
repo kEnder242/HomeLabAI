@@ -362,7 +362,10 @@ def test_stage13_wywo_standup_fastpath_contract():
     from logic.triage_engine import classify_vibe_and_domain
     from logic.cognitive_hub import format_situational_payload_as_chunks, filter_wywo_synthesis_gems
 
-    vibe, domain = classify_vibe_and_domain("what did you do while i was out?", {})
+    vibe, domain = classify_vibe_and_domain(
+        "what did you do while i was out?",
+        {"vibe": "WYWO", "domain": "standard"},
+    )
     assert vibe == "WYWO"
     assert domain == "dream_stream"
 

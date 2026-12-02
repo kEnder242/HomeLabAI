@@ -778,7 +778,7 @@ _VIBE_INTENT_MAP = {
     "FORENSIC": "Jason is investigating crash dumps, anomalies, or stack traces.",
     "CASUAL": "Jason is conversing informally or exchanging greetings.",
     "META": "Jason is discussing the lab environment, resident runtime, and homelab architecture.",
-    "WYWO": "Jason is requesting an overnight standup or dream stream synthesis.",
+    "WYWO": "Jason is checking in after time away and inviting the mice to share recent overnight conversations, dream stream discoveries, and standup updates.",
     "SUPERVISORY": "Jason is providing operational feedback and guidance regarding lab behavior.",
 }
 
@@ -3522,7 +3522,7 @@ class CognitiveHub:
             "• CORE ARCHETYPES (vibe & domain):\n"
             '  1. META: Discussions about our homelab environment, system architecture, and resident runtime -> vibe="META", domain="lab_internal".\n'
             '  2. SUPERVISORY: Operational feedback and critique about the lab itself -> vibe="SUPERVISORY", domain="feedback".\n'
-            '  3. WYWO: Standup briefs or overnight activity inquiries -> vibe="WYWO", domain="acme_lab_history".\n'
+            '  3. WYWO: Jason returns or checks in and invites the mice to share recent conversations, overnight dream activity, standup updates, background discoveries, or their recent wellbeing -> vibe="WYWO", domain="dream_stream".\n'
             '  4. HISTORICAL: Questions on past career / hardware projects or specific years -> vibe="HISTORICAL", domain="work_history".\n'
             '  5. OPERATIONAL: Live system metrics, GPU VRAM, power caps, temperatures -> vibe="OPERATIONAL", domain="exp_tlm".\n'
             '  6. FORENSIC: Crash dumps, stack traces, kernel panics, bug post-mortems -> vibe="FORENSIC", domain="forensics".\n'

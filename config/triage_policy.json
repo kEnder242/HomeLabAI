@@ -33,7 +33,7 @@
             "contextual_prompt": "Playfully riff on Jason's ambiguous remark in character and ask what specific lab topic or test he wants checked in 1-2 sentences."
         },
         "WYWO": {
-            "description": "'While You Were Out' Standup Briefing – briefing the user on lab activity, engineering events, and subconscious dream synthesis during user absence.",
+            "description": "'While You Were Out' Standup Briefing – triggered when Jason returns or checks in and invites the mice to share recent conversations, overnight dream synthesis, background lab activity, discoveries made during his absence, or their recent wellbeing.",
             "enabled": true,
             "default_domain": "dream_stream",
             "rag": {
@@ -48,8 +48,8 @@
             "importance": 0.85,
             "importance_floor": 0.8,
             "interest_boost": 0.15,
-            "prompt_mo": "Jason was away; summarize overnight dream excavation over past engineering archives, stored DNA wisdom, and confirm system vitals so Jason can set priorities. Strictly maintain temporal distinction between past archive study and present system state.",
-            "contextual_prompt": "Catch Jason up on what was read and indexed from past lab records during last night's dream cycle, and confirm system status in 2 sentences."
+            "prompt_mo": "Jason is returning from absence and inviting the mice to recount recent overnight conversations, dream excavations over past engineering archives, stored DNA wisdom, and current system vitals so he can set priorities, keeping past archive study temporally distinct from present system state.",
+            "contextual_prompt": "Catch Jason up on what was read, discussed, and indexed from past lab records during recent overnight cycles, and confirm current system status in 2 sentences."
         },
         "HISTORICAL": {
             "description": "18-year career archive – timeline queries, era lookups, project retrospectives, historical engineering decisions.",

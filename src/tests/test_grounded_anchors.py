@@ -27,9 +27,9 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent.parent  # HomeLabAI/
 _ANCHORS_PATH = _REPO_ROOT / "config" / "validation_anchors.json"
 _POLICY_PATH = _REPO_ROOT / "config" / "triage_policy.json"
 
+from src.logic import triage_engine as _triage_engine_mod
 from src.logic.triage_engine import (
     _GREETING_RE,
-    _WYWO_RE,
     classify_vibe_and_domain,
 )
 from src.logic.triage_policy_loader import TriagePolicyLoader
@@ -127,16 +127,10 @@ class TestFastPathBypass:
             "grounded anchors must bypass the CASUAL fast-path"
         )
 
-    @pytest.mark.parametrize("anchor_id", _anchor_ids())
-    def test_bypasses_wywo_regex(
-        self, anchor_id: str, anchors: list[dict[str, Any]]
-    ) -> None:
-        """Anchor query must NOT match _WYWO_RE."""
-        anchor = next(a for a in anchors if a["id"] == anchor_id)
-        query = anchor["query"]
-        assert _WYWO_RE.search(query) is None, (
-            f"{anchor_id} unexpectedly matched _WYWO_RE – "
-            "grounded anchors must bypass the WYWO fast-path"
+    def test_wywo_regex_evicted_per_bkm_015(self) -> None:
+        """[BKM-015 / SPR-116.13] _WYWO_RE must remain permanently evicted from runtime triage_engine."""
+        assert not hasattr(_triage_engine_mod, "_WYWO_RE"), (
+            "_WYWO_RE reintroduced in triage_engine.py — violates BKM-015 cognitive substitution prohibition"
         )
 
 

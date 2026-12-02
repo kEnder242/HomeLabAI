@@ -207,7 +207,9 @@ _META_KEYWORDS: frozenset[str] = frozenset(
 )
 
 
-_WYWO_RE = re.compile(r"what did i miss|standup|morning update|what happened while", re.I)
+# [BKM-015 / SPR-116.13] _WYWO_RE permanently evicted from runtime triage.
+# WYWO classification is driven semantically by situational descriptions in
+# config/triage_policy.json and _build_triage_mode_context() (zero hardcoded regexes).
 
 
 def is_meta_lexicon(query: str) -> bool:
@@ -314,10 +316,6 @@ def classify_vibe_and_domain(
       2. Hardcoded meta-lexicon detection (is_meta_lexicon).
       3. Validated declarative policy from TriagePolicyLoader (FEAT-467).
     """
-    clean_q = query.strip()
-    if _WYWO_RE.search(clean_q):
-        return "WYWO", "dream_stream"
-
     inc = incubator or _DEFAULT_INCUBATOR
     loader = policy_loader or _DEFAULT_POLICY_LOADER
 
@@ -350,18 +348,25 @@ def classify_vibe_and_domain(
     # [Story 108.10 / FEAT-673] First-class UNCLEAR quiescence fallback: ambiguous /
     # underspecified intent resolves to vibe UNCLEAR + domain unclear (low fuel,
     # importance 0.20 < 0.35 gate) instead of a CASUAL/standard guess.
-    if domain == "standard" and str(parsed_json.get("inferred_intent", "")).strip() in {
-        "",
-        "ambiguous",
-        "unknown",
-    }:
+    if (
+        vibe in {"", "CASUAL", "UNCLEAR"}
+        and domain == "standard"
+        and str(parsed_json.get("inferred_intent", "")).strip()
+        in {"", "ambiguous", "unknown"}
+    ):
         return "UNCLEAR", "unclear"
 
     # 4. Check declarative policy loader
     if loader:
         rule = loader.get_vibe_rule(vibe)
-        if rule and domain == "standard" and "target_domain" in rule:
-            domain = rule["target_domain"]
+        if rule and domain == "standard":
+            policy_domain = (
+                rule.get("target_domain")
+                or rule.get("default_domain")
+                or (rule.get("rag") or {}).get("target_domain")
+            )
+            if policy_domain:
+                domain = policy_domain
 
     return vibe, domain
 
@@ -470,23 +475,6 @@ _GREETING_RE: re.Pattern[str] = re.compile(
     re.IGNORECASE,
 )
 
-# WYWO standup briefing regex: matches queries requesting a summary of
-# lab activity during user absence — 'While You Were Out' protocol.
-_WYWO_RE: re.Pattern[str] = re.compile(
-    r"(?:"
-    r"what\s+(?:did\s+(?:you|the\s+lab)\s+)?(?:do|happen|go\s+on|transpire)\s+"
-    r"(?:while\s+(?:i\s+)?(?:was\s+)?(?:out|away|gone|offline|sleeping|afk)|"
-    r"since\s+(?:i|last))\b|"
-    r"give\s+(?:me\s+)?(?:the\s+)?(?:stand[- ]?up|briefing|summary|update|recap|roundup)"
-    r"(?:\s+(?:briefing|summary|update|recap|roundup))*\b|"
-    r"(?:while\s+you\s+were\s+out|wywo)\s*(?:briefing|summary|update|recap)?\s*[.!?]?\s*$|"
-    r"what\s+did\s+i\s+miss\b|"
-    r"catch\s+me\s+up\b|"
-    r"(?:what|happened)\s+while\s+i\s+was\s+(?:away|out|gone|offline|sleeping)\b"
-    r")\s*[.!?]?\s*$",
-    re.IGNORECASE,
-)
-
 
 class TriageEngine:
     """Stateless async triage orchestrator decoupled from CognitiveHub.
@@ -523,7 +511,7 @@ class TriageEngine:
             "Canonical 9 Vibes:\n"
             "  * CASUAL: Non-interrogative salutation or low-complexity social pleasantry -> domain: 'social' (Zero RAG).\n"
             "  * UNCLEAR: Vague command or underspecified fragment lacking a resolvable object -> domain: 'unclear' (Zero RAG).\n"
-            "  * WYWO: Interrogative about recent past, overnight activity, standup, or wellbeing of the mice -> domain: 'dream_stream'.\n"
+            "  * WYWO: Jason returns or checks in and invites the mice to share recent conversations, overnight dream activity, standup updates, background discoveries, or their recent wellbeing -> domain: 'dream_stream'.\n"
             "  * HISTORICAL: Past career project, silicon platform, or dated year (2005-2025) -> domain: 'work_history'.\n"
             "  * OPERATIONAL: Live right-now status check on current 2026 lab machines, daemons, load, VRAM, temps, or power draw -> domain: 'exp_tlm'.\n"
             "  * FORENSIC: Crash dump, timeout failure, stack trace, kernel panic, OOM event, or error post-mortem -> domain: 'exp_for'.\n"
