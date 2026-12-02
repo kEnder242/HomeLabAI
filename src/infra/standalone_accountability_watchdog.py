@@ -585,11 +585,14 @@ def check_morning_round_table(run_live: bool = True):
                 timeouts = cfg.get("timeouts", {})
                 proc_timeout = int(timeouts.get("watchdog_probe_subprocess_timeout_sec", 140))
                 python_bin = str(VENV_PYTHON) if VENV_PYTHON.exists() else sys.executable
+                probe_env = os.environ.copy()
+                probe_env["PYTHONPATH"] = f"{SRC_DIR}:{probe_env.get('PYTHONPATH', '')}".rstrip(":")
                 res = subprocess.run(
                     [python_bin, str(probe_script)],
                     capture_output=True,
                     text=True,
-                    timeout=proc_timeout
+                    timeout=proc_timeout,
+                    env=probe_env,
                 )
                 if res.returncode == 0 and res.stdout.strip():
                     try:

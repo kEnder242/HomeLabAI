@@ -47,6 +47,14 @@ _dream_loop_locks: WeakKeyDictionary = WeakKeyDictionary()
 
 async def ensure_engine_ready():
     """[FEAT-067.2] Attendant-Aware Ignition for Dreaming."""
+    # [SPR-116.14 / LAB-127] Pre-wake M5 Air (fire-and-forget WoL, <1ms) before gem #1
+    # so macOS Dark Wake completes while archive_node initializes instead of falling
+    # back serially onto local :8088 during 02:35 AM dreaming.
+    try:
+        from infra.engine_client import wake_m5_air
+        wake_m5_air()
+    except Exception:
+        pass
     try:
         # 1. Check Status
         r = requests.get(f"{ATTENDANT_URL}/status?timeout=5", headers=HEADERS, timeout=5)
