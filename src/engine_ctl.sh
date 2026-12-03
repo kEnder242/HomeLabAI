@@ -37,9 +37,10 @@ ENGINE_LOG="$LOG_DIR/vllm_server.log"
 RPC_LOG="$RUN_DIR/rpc_b580.log"
 
 PORT="${PORT:-8088}"
-HYBRID_BIN="/home/jallred/hybrid_engine/llama.cpp/build_vulkan/bin/llama-server"
-CUDA_BIN="/home/jallred/hybrid_engine/llama.cpp/build_cuda/bin/llama-server"
-RPC_BIN="/home/jallred/hybrid_engine/llama.cpp/build_vulkan/bin/ggml-rpc-server"
+LLAMA_CPP_DIR="${LLAMA_CPP_DIR:-/home/jallred/hybrid_engine/llama.cpp-next}"
+HYBRID_BIN="${LLAMA_CPP_DIR}/build_vulkan/bin/llama-server"
+CUDA_BIN="${LLAMA_CPP_DIR}/build_cuda/bin/llama-server"
+RPC_BIN="${LLAMA_CPP_DIR}/build_vulkan/bin/ggml-rpc-server"
 
 mkdir -p "$RUN_DIR"
 
@@ -268,7 +269,7 @@ cmd_start() {
 # --- Mode Implementations ---
 
 start_moe_cuda_rpc() {
-    local model_path="${MODEL_PATH:-/speedy/models/gguf/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf}"
+    local model_path="${MODEL_PATH:-/speedy/models/gguf/MiniCPM5-15B-A2.5B-Q8_0.gguf}"
     if [[ ! -f "$model_path" ]]; then
         echo "❌ Model not found: $model_path"
         exit 1
@@ -301,15 +302,15 @@ start_moe_cuda_rpc() {
         -ts 10,12 \
         -mg 0 \
         -ngl 99 \
-        -c 32768 \
+        -c 65536 \
         -b 2048 -ub 512 \
-        -ctk q4_0 -ctv q4_0 \
+        -ctk q8_0 -ctv q8_0 \
         --reasoning off \
         --reasoning-budget 0 \
         --port "$PORT" \
         --host "0.0.0.0" \
-        --parallel 1 \
-        --alias "Qwen3.6-35B-A3B,local,unified-base" > "$ENGINE_LOG" 2>&1 &
+        --parallel 2 \
+        --alias "MiniCPM5-15B-A2.5B,local,unified-base" > "$ENGINE_LOG" 2>&1 &
     local engine_pid=$!
     echo "$engine_pid" > "$ENGINE_PID_FILE"
     echo "$engine_pid" > "$LEGACY_PID_FILE"
