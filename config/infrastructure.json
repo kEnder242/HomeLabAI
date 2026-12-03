@@ -21,14 +21,15 @@
             "reasoning_budget": 0
         },
         "moe_dual": {
-            "model": "/speedy/models/gguf/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf",
+            "model": "/speedy/models/gguf/MiniCPM5-15B-A2.5B-Q8_0.gguf",
             "devices": "Vulkan0,Vulkan1",
             "split_mode": "layer",
-            "tensor_split": "11,12",
+            "tensor_split": "10,12",
             "main_gpu": 0,
-            "ctx_size": 32768,
-            "cache_type_k": "q4_0",
-            "cache_type_v": "q4_0"
+            "ctx_size": 65536,
+            "parallel": 2,
+            "cache_type_k": "q8_0",
+            "cache_type_v": "q8_0"
         },
         "speculative": {
             "target_model": "/speedy/models/gguf/Qwen3.7-Flash-8B-Q8_0.gguf",

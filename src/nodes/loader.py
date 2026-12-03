@@ -44,12 +44,12 @@ def get_unified_base_model():
                 manifest = data.get("model_manifest", {})
                 unified_key = manifest.get(
                     "local-unified-base",
-                    manifest.get("unified-base", "Qwen3.6-35B-A3B"),
+                    manifest.get("unified-base", "MiniCPM5-15B-A2.5B"),
                 )
                 return manifest.get(unified_key, unified_key)
     except Exception:
         pass
-    return "Qwen3.6-35B-A3B"
+    return "MiniCPM5-15B-A2.5B"
 
 
 # [FEAT-660] Universal Bicameral Context Fencing (Anti-Unrolling Invariant)

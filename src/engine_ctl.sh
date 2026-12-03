@@ -53,6 +53,29 @@ get_default_mode() {
     echo "${detected:-moe-cuda-rpc}"
 }
 
+# Helper: Read per-mode field from infrastructure.json [WIS-009 / SPR-116.16]
+get_mode_cfg() {
+    local mode_key="$1"
+    local field="$2"
+    local fallback="$3"
+    local val=""
+    if [[ -f "$INFRA_CONFIG" ]]; then
+        val=$(python3 -c "import json; d=json.load(open('$INFRA_CONFIG')).get('inference_engine',{}).get('$mode_key',{}); v=d.get('$field'); print('' if v is None else v)" 2>/dev/null || true)
+    fi
+    echo "${val:-$fallback}"
+}
+
+# Helper: Derive clean model alias from GGUF path
+derive_model_alias() {
+    local mp="$1"
+    local base
+    base=$(basename "$mp" .gguf)
+    for suf in "-UD-Q4_K_M" "-Q8_0" "-Q4_K_M" "-BF16"; do
+        base="${base%$suf}"
+    done
+    echo "$base"
+}
+
 # Helper: Check if port 8088 is responding and ready
 is_engine_responsive() {
     curl -s -f -m 2 "http://127.0.0.1:${PORT}/v1/models" >/dev/null 2>&1
@@ -269,11 +292,21 @@ cmd_start() {
 # --- Mode Implementations ---
 
 start_moe_cuda_rpc() {
-    local model_path="${MODEL_PATH:-/speedy/models/gguf/MiniCPM5-15B-A2.5B-Q8_0.gguf}"
+    local cfg_model
+    cfg_model=$(get_mode_cfg "moe_cuda_rpc" "model" "/speedy/models/gguf/MiniCPM5-15B-A2.5B-Q8_0.gguf")
+    local model_path="${MODEL_PATH:-$cfg_model}"
     if [[ ! -f "$model_path" ]]; then
         echo "❌ Model not found: $model_path"
         exit 1
     fi
+
+    local ts ctx parallel ctk ctv alias_base
+    ts=$(get_mode_cfg "moe_cuda_rpc" "tensor_split" "10,12")
+    ctx=$(get_mode_cfg "moe_cuda_rpc" "ctx_size" "65536")
+    parallel=$(get_mode_cfg "moe_cuda_rpc" "parallel" "2")
+    ctk=$(get_mode_cfg "moe_cuda_rpc" "cache_type_k" "q8_0")
+    ctv=$(get_mode_cfg "moe_cuda_rpc" "cache_type_v" "q8_0")
+    alias_base=$(derive_model_alias "$model_path")
 
     # Dynamically detect Intel Arc B580 Vulkan device index
     local b580_dev
@@ -291,7 +324,7 @@ start_moe_cuda_rpc() {
         echo "✅ ggml-rpc-server already active on port 50052."
     fi
 
-    echo "Spawning CUDA llama-server with Arc B580 RPC loopback..."
+    echo "Spawning CUDA llama-server ($alias_base, -ts $ts, -c $ctx, --parallel $parallel, KV $ctk/$ctv) with Arc B580 RPC loopback..."
     setsid "$CUDA_BIN" \
         -m "$model_path" \
         -lm auto \
@@ -299,18 +332,18 @@ start_moe_cuda_rpc() {
         --rpc 127.0.0.1:50052 \
         -dev CUDA0,RPC0 \
         -sm layer \
-        -ts 10,12 \
+        -ts "$ts" \
         -mg 0 \
         -ngl 99 \
-        -c 65536 \
+        -c "$ctx" \
         -b 2048 -ub 512 \
-        -ctk q8_0 -ctv q8_0 \
+        -ctk "$ctk" -ctv "$ctv" \
         --reasoning off \
         --reasoning-budget 0 \
         --port "$PORT" \
         --host "0.0.0.0" \
-        --parallel 2 \
-        --alias "MiniCPM5-15B-A2.5B,local,unified-base" > "$ENGINE_LOG" 2>&1 &
+        --parallel "$parallel" \
+        --alias "${alias_base},local,unified-base" > "$ENGINE_LOG" 2>&1 &
     local engine_pid=$!
     echo "$engine_pid" > "$ENGINE_PID_FILE"
     echo "$engine_pid" > "$LEGACY_PID_FILE"
@@ -318,11 +351,21 @@ start_moe_cuda_rpc() {
 }
 
 start_moe_dual() {
-    local model_path="${MODEL_PATH:-/speedy/models/gguf/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf}"
+    local cfg_model
+    cfg_model=$(get_mode_cfg "moe_dual" "model" "/speedy/models/gguf/MiniCPM5-15B-A2.5B-Q8_0.gguf")
+    local model_path="${MODEL_PATH:-$cfg_model}"
     if [[ ! -f "$model_path" ]]; then
         echo "❌ Model not found: $model_path"
         exit 1
     fi
+
+    local ts ctx parallel ctk ctv alias_base
+    ts=$(get_mode_cfg "moe_dual" "tensor_split" "10,12")
+    ctx=$(get_mode_cfg "moe_dual" "ctx_size" "65536")
+    parallel=$(get_mode_cfg "moe_dual" "parallel" "2")
+    ctk=$(get_mode_cfg "moe_dual" "cache_type_k" "q8_0")
+    ctv=$(get_mode_cfg "moe_dual" "cache_type_v" "q8_0")
+    alias_base=$(derive_model_alias "$model_path")
 
     setsid "$HYBRID_BIN" \
         -m "$model_path" \
@@ -330,18 +373,18 @@ start_moe_dual() {
         --no-host \
         -dev Vulkan0,Vulkan1 \
         -sm layer \
-        -ts 11,12 \
+        -ts "$ts" \
         -mg 0 \
         -ngl 99 \
-        -c 32768 \
+        -c "$ctx" \
         -b 2048 -ub 512 \
-        -ctk q4_0 -ctv q4_0 \
+        -ctk "$ctk" -ctv "$ctv" \
         --reasoning off \
         --reasoning-budget 0 \
         --port "$PORT" \
         --host "0.0.0.0" \
-        --parallel 1 \
-        --alias "Qwen3.6-35B-A3B,local,unified-base" > "$ENGINE_LOG" 2>&1 &
+        --parallel "$parallel" \
+        --alias "${alias_base},local,unified-base" > "$ENGINE_LOG" 2>&1 &
     local engine_pid=$!
     echo "$engine_pid" > "$ENGINE_PID_FILE"
     echo "$engine_pid" > "$LEGACY_PID_FILE"

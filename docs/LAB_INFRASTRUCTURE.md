@@ -643,6 +643,11 @@
     * `llama-server` Host RSS: **525 MB**, Swap: **125 MB**; RTX 2080 Ti VRAM: **10,653 MiB** idle / **11,105 MiB** active.
     * Host Swap Envelope (`5.2 GiB` total): **3.9 GiB** `zram0` (compressed desktop/background pages: `python`, `steamwebhelper`, `agy`, `litellm`, `gnome-shell`, `firefox`) + **1.4 GiB** disk swap (`sda5` + `/speedy/swapfile`), leaving **9.5 GiB** physical DDR3 available.
     * Live HTTP Decode: **31.82 tok/s** (prose, TTFT `690.1 ms`), **34.44 tok/s** (coding, TTFT `409.7 ms`).
+  * **Dec 3, 2026 Active Model Migration Delta (`SPR-116.16` — `MiniCPM5-15B-A2.5B-Q8_0` + `--parallel 2`)**:
+    * **Active Model:** `/speedy/models/gguf/MiniCPM5-15B-A2.5B-Q8_0.gguf` (`15.97 GB` full 8-bit sparse MoE, 15B total / 2.5B active, 28 layers, GQA `32Q/2KV`), config-driven from `HomeLabAI/config/infrastructure.json` via `src/engine_ctl.sh` (`--alias "MiniCPM5-15B-A2.5B,local,unified-base"`).
+    * **Engine Binaries:** Compiled upstream `llama.cpp` (`45b8962`, native `LLM_ARCH_MINICPM5_MOE`) side-by-side at `/home/jallred/hybrid_engine/llama.cpp-next` (`build_cuda` `CC 75 + RPC` + `build_vulkan` `ggml-rpc-server`). Legacy Nov 4 `/home/jallred/hybrid_engine/llama.cpp` binaries and `/speedy/models/gguf/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf` remain intact for instant 1-config rollback.
+    * **Topology & Concurrency:** `-dev CUDA0,RPC0 -sm layer -ts 10,12 -lm auto --no-host -c 65536 --parallel 2 -b 2048 -ub 512 -ctk q8_0 -ctv q8_0 --reasoning off` (two full `32,768`-token concurrent slots — allowing Pinky Voice + Coherence Critic simultaneous execution).
+    * **Measured Live Metrics (with 16GB ReBAR active):** Cold boot `121s` (vs ~`200s`); RTX 2080 Ti VRAM **`8,593 / 11,264 MiB` (`76.3%`, `2.67 GB` free)**; single-slot prefill **`983.9 tok/s`** (`3,989` tok) & decode **`25.5 tok/s`**; parallel-2 simultaneous wall **`6.73s`** (`37.9 tok/s` combined decode, `1,620.4 tok/s` peak prefill); live Round Table Stage 1→5 **`30.9s`** (Brain `4.3s`); live archive dream **`22.1s`** (`0.95` Sovereign Judge, `factual_drift_detected=False`); **0 kernel `xe`/CUDA/OOM errors**. Future VRAM/KV/split tuning tracked under `TODO-014` in `Portfolio_Dev/00_FEDERATED_STATUS.md`.
 
 ---
 

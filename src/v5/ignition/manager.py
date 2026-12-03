@@ -20,7 +20,7 @@ if SRC_DIR not in sys.path:
 
 from infra.pager_relay import trigger_pager
 
-from v5.common.types import IntentEvent, LabStatus
+from v5.common.types import IntentEvent, LabStatus, get_active_model_name
 
 # [Task 4.4] V5 Ignition: The physical Hardware Guardian
 # Objective: Manage silicon state and certify ALARM tasks.
@@ -51,12 +51,12 @@ def get_unified_base_model():
                 manifest = data.get("model_manifest", {})
                 unified_key = manifest.get(
                     "local-unified-base",
-                    manifest.get("unified-base", "Qwen3.6-35B-A3B"),
+                    manifest.get("unified-base", "MiniCPM5-15B-A2.5B"),
                 )
                 return manifest.get(unified_key, unified_key)
     except Exception:
         pass
-    return "Qwen3.6-35B-A3B"
+    return "MiniCPM5-15B-A2.5B"
 
 
 # [FEAT-122] Kernel-Level Visibility
@@ -539,7 +539,11 @@ class IgnitionManager:
                         else:
                             # [LAB-122] Heterogeneous MoE / Native Engine check
                             unified_model = get_unified_base_model()
-                            has_base = any(m in loaded_ids for m in ["Qwen3.6-35B-A3B", "unified-base", "local", unified_model])
+                            active_model_name = get_active_model_name()
+                            has_base = any(
+                                m in loaded_ids
+                                for m in [active_model_name, "MiniCPM5-15B-A2.5B", "unified-base", "local", unified_model]
+                            )
                             if has_base:
                                 self.record_pager(
                                     f"[ENGINE_READY] Unified inference engine active on port 8088 (mode: {engine_mode}, model: {loaded_ids[0] if loaded_ids else 'unified-base'}).",

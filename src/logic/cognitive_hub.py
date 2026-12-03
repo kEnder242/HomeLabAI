@@ -554,9 +554,18 @@ def sanitize_stream_chunk(text: str) -> str:
 #   3. Turn Sequence Stage [FEAT-236] - each prompt names its exact stage so the
 #      stage-numbered instructions are unambiguous to 3B base models.
 
+def _resolve_foundation_model_name() -> str:
+    try:
+        from v5.common.types import get_active_model_name
+
+        return get_active_model_name()
+    except Exception:
+        return "MiniCPM5-15B-A2.5B"
+
+
 TWO_MICE_BEDROCK_FOUNDATION = (
-    "[FOUNDATION]: Shared Bicameral Lab Environment. Host: z87-Linux (RTX 2080 Ti 11GB + Arc B580 16GB). "
-    "Remote compute peer: KENDER (192.168.1.26, RTX 4090). Unified base model: Qwen3.6-35B-A3B "
+    "[FOUNDATION]: Shared Bicameral Lab Environment. Host: z87-Linux (RTX 2080 Ti 11GB + Arc B580 12GB / 16GB ReBAR). "
+    f"Remote compute peer: KENDER (192.168.1.26, RTX 4090). Unified base model: {_resolve_foundation_model_name()} "
     "(CUDA+RPC hybrid pool). Residency: Brain/Deep Thought = right-hemisphere technical analysis on the "
     "Right Console; Pinky = left-hemisphere conversational voice on the Left Console. Both mice answer "
     "as residents of this same lab — never as generic assistants."

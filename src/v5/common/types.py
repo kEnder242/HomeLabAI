@@ -39,7 +39,7 @@ def get_active_model_name(infra_path: str = _DEFAULT_INFRA_PATH) -> str:
                 return unified
     except Exception:
         pass
-    return "Qwen3.6-35B-A3B"
+    return "MiniCPM5-15B-A2.5B"
 
 # [Task 4.1] V5 Common: Unified types for the Modular Suite
 
