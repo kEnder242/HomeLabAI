@@ -89,6 +89,9 @@ class LabStatus:
     recovery_level: int = 0
     recovery_in_progress: bool = False
     active_domain: str | None = None
+    silicon_health: str = "UNKNOWN"
+    arc_rebar_gb: float | None = None
+    silicon_warnings: list[str] = field(default_factory=list)
 
     def __setattr__(self, name, value):
         if name == "state" and hasattr(self, "state") and self.state != value:
@@ -157,8 +160,15 @@ class LabStatus:
             "nodes": {k: asdict(v) for k, v in self.nodes.items()},
             "active_intent_id": self.active_intent_id,
             "active_domain": self.active_domain,
+            "silicon_health": self.silicon_health,
+            "arc_rebar_gb": self.arc_rebar_gb,
+            "silicon_warnings": list(self.silicon_warnings),
             "vitals": {
-                "mode": self.state,
+                "mode": (
+                    "DEGRADED"
+                    if self.silicon_health == "DEGRADED" and self.state == "OPERATIONAL"
+                    else self.state
+                ),
                 "model": get_active_model_name() if self.engine_up else "-",
                 "vram": f"{vram_pct:.1f}%",
                 "ram": f"{self.ram_pct:.1f}%",
@@ -168,5 +178,7 @@ class LabStatus:
                 "style_key": style_key,
                 "recovery_level": self.recovery_level,
                 "recovery_in_progress": self.recovery_in_progress,
+                "silicon_health": self.silicon_health,
+                "arc_rebar_gb": self.arc_rebar_gb,
             },
         }

@@ -150,6 +150,9 @@ class IgnitionManager:
         self.arc_rebar_gb = rebar_gb
         self.silicon_warnings = warnings
         self.silicon_health = "DEGRADED" if (not rebar_ok or warnings) else "NOMINAL"
+        self.status.arc_rebar_gb = self.arc_rebar_gb
+        self.status.silicon_warnings = list(self.silicon_warnings)
+        self.status.silicon_health = self.silicon_health
 
         if not rebar_ok and self.status.state == "OPERATIONAL":
             self.status.state = "DEGRADED"
@@ -333,9 +336,10 @@ class IgnitionManager:
                         self.status.vocal = True
                         self.operational_start_time = time.time()
                         self.recovery_in_progress = False
+                        self.verify_silicon_rebar_and_initrd()
                         self.update_status_file()
                         logging.info(
-                            "[IGNITION] [FEAT-125] VRAM Mutex held by companion, but vLLM active on port 8088. Warm-start transition to OPERATIONAL."
+                            f"[IGNITION] [FEAT-125] VRAM Mutex held by companion, but vLLM active on port 8088. Warm-start transition to {self.status.state} (silicon={self.silicon_health})."
                         )
                         return True
             except Exception:
@@ -650,6 +654,13 @@ class IgnitionManager:
         # [FEAT-323] Expose recovery info to status
         self.status.recovery_level = self.recovery_attempts
         self.status.recovery_in_progress = self.recovery_in_progress
+
+        # [LAB-120 / SPR-116.16] Never publish silicon_health=UNKNOWN when operational
+        if self.silicon_health == "UNKNOWN":
+            self.verify_silicon_rebar_and_initrd()
+        self.status.silicon_health = self.silicon_health
+        self.status.arc_rebar_gb = self.arc_rebar_gb
+        self.status.silicon_warnings = list(self.silicon_warnings)
 
         try:
             payload = self.status.to_dict()
@@ -1172,6 +1183,8 @@ class IgnitionManager:
 
     async def main_loop(self):
         logging.info("[IGNITION] V5 Ignition Manager Active.")
+        # [LAB-120 / SPR-116.16] Populate silicon health immediately on boot
+        self.verify_silicon_rebar_and_initrd()
         # [LAB-110B] Direct-to-Online Boot Ignition
         try:
             if os.path.exists(INFRA_CONFIG):
@@ -1211,8 +1224,9 @@ class IgnitionManager:
                             if self.operational_start_time == 0:
                                 self.operational_start_time = time.time()
                             self.recovery_in_progress = False
+                            self.verify_silicon_rebar_and_initrd()
                             logging.info(
-                                "[IGNITION] [FEAT-125] Live vLLM detected on port 8088. Synchronized state to OPERATIONAL."
+                                f"[IGNITION] [FEAT-125] Live vLLM detected on port 8088. Synchronized state to {self.status.state} (silicon={self.silicon_health})."
                             )
                 except Exception:
                     pass

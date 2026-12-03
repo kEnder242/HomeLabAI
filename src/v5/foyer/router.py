@@ -423,6 +423,9 @@ class FoyerRouter:
         self.stage_hooks = {sid: [] for sid, _, _ in DIVISION_OF_LABOR_STAGES}
         self.stage_memory = {}  # request_id -> {stage_id: status}
         self.request_context = {}  # request_id -> {"query": str, "intent": str}
+        # [SPR-116.16] Explicit turn lifecycle tracking so /status exposes accurate round_table_active
+        self._active_turns = set()
+        self._pending_intent_ids = set()
 
         self.status = LabStatus()
         # [FEAT-136 / Story 95.21] In-Process Lab Attendant Supervisor (eliminates flat-file IPC fragility)
@@ -670,55 +673,63 @@ class FoyerRouter:
             request_id = uuid.uuid4().hex[:8]
 
         self.request_context.setdefault(request_id, {})["query"] = query
+        self._pending_intent_ids.discard(request_id)
+        self._active_turns.add(request_id)
+        self.status.active_intent_id = request_id
 
-        # Stage 1: Preamble & Triage (Kender · t=0, local fallback)
-        if self.stage_memory.get(request_id, {}).get("stage1_kender_triage") is None:
-            await self._emit_stage_progress(
-                "stage1_kender_triage", request_id, "STARTED"
-            )
-
-        kender_online = False
         try:
-            thought = self.residents.get_node("thought")
-            if thought is not None:
-                res = await asyncio.wait_for(
-                    thought.call_tool("ping_engine", {"force": False}), timeout=5.0
+            # Stage 1: Preamble & Triage (Kender · t=0, local fallback)
+            if self.stage_memory.get(request_id, {}).get("stage1_kender_triage") is None:
+                await self._emit_stage_progress(
+                    "stage1_kender_triage", request_id, "STARTED"
                 )
-                if getattr(res, "content", None):
-                    kender_online = '"success": true' in res.content[0].text
-        except Exception as e:
-            logger.warning(
-                f"[SPR-52.0][STAGE1] Kender ping failed — local fallback engaged: {e}"
-            )
-        await self._emit_stage_progress(
-            "stage1_kender_triage",
-            request_id,
-            "COMPLETED",
-            detail="kender_online" if kender_online else "local_fallback",
-        )
 
-        # [INVARIANT: NON-BLOCKING STREAMING - NEVER WRAP IN MONOLITHIC TIMEOUT]
-        # [FEAT-233 / FEAT-486] Direct asynchronous execution. Per-stage timeouts are handled
-        # internally within CognitiveHub so that Pinky's conversational triage streams sub-second
-        # without being blocked or dropped by an outer monolithic timeout clamp.
-        shutdown_ev = asyncio.Event()
-        try:
-            await self.cognitive.process_query(
-                query, shutdown_event=shutdown_ev, request_id=request_id
-            )
-        except Exception as e:
-            logger.error(f"[SPR-52.0] Division of Labor failed for {request_id}: {e}")
-            await self.broadcast(
-                {
-                    "type": "crosstalk",
-                    "brain": f"[PIPELINE ERROR] Division of Labor failed ({request_id}): {e}",
-                    "brain_source": "System",
-                }
-            )
+            kender_online = False
+            try:
+                thought = self.residents.get_node("thought")
+                if thought is not None:
+                    res = await asyncio.wait_for(
+                        thought.call_tool("ping_engine", {"force": False}), timeout=5.0
+                    )
+                    if getattr(res, "content", None):
+                        kender_online = '"success": true' in res.content[0].text
+            except Exception as e:
+                logger.warning(
+                    f"[SPR-52.0][STAGE1] Kender ping failed — local fallback engaged: {e}"
+                )
             await self._emit_stage_progress(
-                "stage5_pinky_review", request_id, "FAILED", detail=str(e)[:200]
+                "stage1_kender_triage",
+                request_id,
+                "COMPLETED",
+                detail="kender_online" if kender_online else "local_fallback",
             )
-            await self._stream_pinky_fallback(request_id)
+
+            # [INVARIANT: NON-BLOCKING STREAMING - NEVER WRAP IN MONOLITHIC TIMEOUT]
+            # [FEAT-233 / FEAT-486] Direct asynchronous execution. Per-stage timeouts are handled
+            # internally within CognitiveHub so that Pinky's conversational triage streams sub-second
+            # without being blocked or dropped by an outer monolithic timeout clamp.
+            shutdown_ev = asyncio.Event()
+            try:
+                await self.cognitive.process_query(
+                    query, shutdown_event=shutdown_ev, request_id=request_id
+                )
+            except Exception as e:
+                logger.error(f"[SPR-52.0] Division of Labor failed for {request_id}: {e}")
+                await self.broadcast(
+                    {
+                        "type": "crosstalk",
+                        "brain": f"[PIPELINE ERROR] Division of Labor failed ({request_id}): {e}",
+                        "brain_source": "System",
+                    }
+                )
+                await self._emit_stage_progress(
+                    "stage5_pinky_review", request_id, "FAILED", detail=str(e)[:200]
+                )
+                await self._stream_pinky_fallback(request_id)
+        finally:
+            self._active_turns.discard(request_id)
+            self._pending_intent_ids.discard(request_id)
+            self.status.active_intent_id = next(iter(self._active_turns), None)
 
     async def cleanup(self, app):
         """[FEAT-339/FEAT-430] Clean task release for aiohttp with C-Arena Heap Trimming."""
@@ -4153,6 +4164,12 @@ class FoyerRouter:
             self.status.vram_used = data.get("vram_used", self.status.vram_used)
             self.status.vram_total = data.get("vram_total", self.status.vram_total)
             self.status.ram_pct = data.get("ram_pct", self.status.ram_pct)
+            if "silicon_health" in data and data["silicon_health"] is not None:
+                self.status.silicon_health = data["silicon_health"]
+            if "arc_rebar_gb" in data:
+                self.status.arc_rebar_gb = data["arc_rebar_gb"]
+            if "silicon_warnings" in data and isinstance(data["silicon_warnings"], list):
+                self.status.silicon_warnings = list(data["silicon_warnings"])
 
             # [LAB-088] EarNode Emergency Deafness: Track available RAM and sensory mode
             self.status.available_ram = data.get(
@@ -4336,8 +4353,23 @@ class FoyerRouter:
                 break
             await asyncio.sleep(0.5)
 
+        # [LAB-120 / SPR-116.16] Ensure silicon_health is never UNKNOWN when ignition is available
+        if self.status.silicon_health == "UNKNOWN" and hasattr(self, "ignition"):
+            if getattr(self.ignition, "silicon_health", "UNKNOWN") == "UNKNOWN":
+                self.ignition.verify_silicon_rebar_and_initrd()
+            else:
+                self.status.silicon_health = self.ignition.silicon_health
+                self.status.arc_rebar_gb = self.ignition.arc_rebar_gb
+                self.status.silicon_warnings = list(self.ignition.silicon_warnings)
+
         status_dict = self.status.to_dict()
         status_dict["connected_clients"] = len(self.connected_clients)
+        # [SPR-116.16] Explicit turn activity flags for dream_cycle & callers polling /status
+        active_turns = getattr(self, "_active_turns", set())
+        pending_intents = getattr(self, "_pending_intent_ids", set())
+        status_dict["round_table_active"] = bool(active_turns or pending_intents)
+        status_dict["active_turn_ids"] = sorted(active_turns)
+        status_dict["pending_intent_ids"] = sorted(pending_intents)
         # [FEAT-426] Expose session token for WS handshake auth
         status_dict["session_token"] = self.session_token
         status_dict["boot_commit"] = getattr(self, "boot_commit", "unknown")
@@ -5177,6 +5209,13 @@ class FoyerRouter:
             with open(QUEUE_FILE, "a") as f:
                 f.write(event.to_json() + "\n")
 
+            if not (
+                query.startswith("[OPERATIONAL]")
+                or query.startswith("[INTERNAL]")
+                or query.startswith("[REFINE]")
+            ):
+                self._pending_intent_ids.add(event.id)
+
             await self.broadcast(
                 {
                     "type": "crosstalk",
@@ -5813,6 +5852,7 @@ class FoyerRouter:
                                                 logger.info("[FOYER] Draining OPERATIONAL SLEEP signal -> triggering in-process sleep...")
                                                 asyncio.create_task(self.ignition.stop_lab(reason="QUEUE_SLEEP"))
                                             self.processed_ids.append(event.id)
+                                            self._pending_intent_ids.discard(event.id)
                                             continue
 
                                         # [Story 108.28 / Story 113.70 / FEAT-455 / FEAT-525 / FEAT-687]
@@ -5826,6 +5866,7 @@ class FoyerRouter:
                                                 f"[FOYER] [FEAT-455] Draining and bypassing internal pass from queue: {event.id}"
                                             )
                                             self.processed_ids.append(event.id)
+                                            self._pending_intent_ids.discard(event.id)
                                             continue
 
                                         logger.info(

@@ -170,3 +170,42 @@ def test_parse_critic_payload_non_json_prose_keeps_case3_fallback() -> None:
     result = parse_critic_payload("This is just normal prose criticism without JSON.")
     assert result.cartoon_retort == "This is just normal prose criticism without JSON."
     assert result.critique_suggestions == ["LLM returned unstructured payload."]
+
+
+@pytest.mark.asyncio
+async def test_wait_for_foyer_turn_idle_tracks_intent_id() -> None:
+    """[SPR-116.16] _wait_for_foyer_turn_idle waits while intent_id is pending/active then returns immediately."""
+    import dream_cycle
+
+    responses = [
+        {"round_table_active": True, "pending_intent_ids": ["req-42"], "active_turn_ids": []},
+        {"round_table_active": True, "pending_intent_ids": [], "active_turn_ids": ["req-42"]},
+        {"round_table_active": False, "pending_intent_ids": [], "active_turn_ids": []},
+    ]
+    calls = {"n": 0}
+
+    class _FakeResp:
+        def __init__(self, payload: dict):
+            self.status = 200
+            self._payload = payload
+
+        async def json(self) -> dict:
+            return self._payload
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class _FakeSession:
+        def get(self, *args, **kwargs):
+            idx = min(calls["n"], len(responses) - 1)
+            calls["n"] += 1
+            return _FakeResp(responses[idx])
+
+    ok = await dream_cycle._wait_for_foyer_turn_idle(
+        _FakeSession(), poll_interval_s=0.001, max_wait_s=1.0, intent_id="req-42"
+    )
+    assert ok is True
+    assert calls["n"] == 3

@@ -248,5 +248,30 @@ def test_ignition_server_start_silicon_rebar_no_green_lie():
         assert out2["silicon_health"] == "NOMINAL"
         assert mgr2.status.state == "OPERATIONAL"
         assert mgr2.silicon_warnings == []
+        d2 = mgr2.status.to_dict()
+        assert d2["silicon_health"] == "NOMINAL"
+        assert d2["arc_rebar_gb"] == 16.0
+        assert d2["vitals"]["silicon_health"] == "NOMINAL"
+
+
+def test_ignition_update_status_never_publishes_silicon_unknown(tmp_path):
+    """[SPR-116.16] update_status_file auto-populates silicon_health if still UNKNOWN."""
+    from v5.ignition import manager as mgr_mod
+
+    status_out = tmp_path / "status.json"
+    mgr = mgr_mod.IgnitionManager()
+    mgr.status.state = "OPERATIONAL"
+    assert mgr.silicon_health == "UNKNOWN"
+
+    with patch.object(mgr_mod, "STATUS_JSON", str(status_out)), patch(
+        "infra.standalone_accountability_watchdog.check_arc_b580_rebar",
+        return_value={"name": "ReBAR", "passed": True, "detail": "BAR2=16.0 GiB", "bar2_mb": 16384.0},
+    ), patch("os.path.exists", return_value=False):
+        mgr.update_status_file()
+
+    written = json.loads(status_out.read_text())
+    assert written["silicon_health"] == "NOMINAL"
+    assert written["arc_rebar_gb"] == 16.0
+    assert written["vitals"]["silicon_health"] == "NOMINAL"
 
 

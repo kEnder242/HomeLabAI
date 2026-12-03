@@ -103,19 +103,40 @@ def _get_dream_lock():
     return _dream_loop_locks[loop]
 
 
-async def _wait_for_foyer_turn_idle(session, status_url='http://localhost:8765/status?timeout=5', poll_interval_s=2.0, max_wait_s=180.0) -> bool:
-    """Poll Foyer /status until round_table_active is False or max_wait_s elapses."""
-    deadline = asyncio.get_running_loop().time() + max_wait_s
+async def _wait_for_foyer_turn_idle(
+    session,
+    status_url='http://localhost:8765/status?timeout=5',
+    poll_interval_s=2.0,
+    max_wait_s=180.0,
+    intent_id=None,
+) -> bool:
+    """Poll Foyer /status until the queued turn finishes (round_table_active is False) or max_wait_s elapses."""
+    start_t = asyncio.get_running_loop().time()
+    deadline = start_t + max_wait_s
     while True:
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 0:
+            logging.warning(
+                f"[DREAM] Timed out after {max_wait_s:.0f}s waiting for Foyer turn {intent_id or '?'} to go idle."
+            )
             return False
         try:
             async with session.get(status_url, timeout=5) as resp:
                 if resp.status == 200:
                     data = await resp.json()
-                    if not data.get('round_table_active', True):
-                        return True
+                    if "round_table_active" in data:
+                        active_ids = set(data.get("active_turn_ids") or [])
+                        pending_ids = set(data.get("pending_intent_ids") or [])
+                        if intent_id and (active_ids or pending_ids):
+                            turn_done = (intent_id not in active_ids) and (intent_id not in pending_ids)
+                        else:
+                            turn_done = not data.get("round_table_active", True)
+                        if turn_done:
+                            elapsed = asyncio.get_running_loop().time() - start_t
+                            logging.info(
+                                f"[DREAM] Foyer turn {intent_id or '?'} completed (idle in {elapsed:.1f}s)."
+                            )
+                            return True
         except Exception:
             pass
         await asyncio.sleep(poll_interval_s)
@@ -133,13 +154,17 @@ async def remote_brain_think(prompt, context, wait_for_idle=True, poll_interval_
                 async with session.post(HUB_URL, json=payload, timeout=300) as resp:
                     if resp.status == 200:
                         data = await resp.json()
+                        intent_id = data.get("id")
                         # V5 returns {"status": "QUEUED", "id": "..."}
-                        # We have to wait for the intent to process and appear in the ledger
-                        # but for dreaming, we might prefer a direct node call if possible.
-                        # For now, we utilize the Hub injection and trust the waterfall.
+                        # Wait until Foyer marks this turn idle before launching the next dream pass.
                         if wait_for_idle:
-                            await _wait_for_foyer_turn_idle(session, poll_interval_s=poll_interval_s, max_wait_s=max_wait_s)
-                        return f"Intent {data.get('id')} queued for synthesis."
+                            await _wait_for_foyer_turn_idle(
+                                session,
+                                poll_interval_s=poll_interval_s,
+                                max_wait_s=max_wait_s,
+                                intent_id=intent_id,
+                            )
+                        return f"Intent {intent_id} queued for synthesis."
         except Exception as e:
             return f"Synthesis Error: {e}"
 
