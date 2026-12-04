@@ -114,7 +114,7 @@
             "headroom_port": 8002,
             "webui_port": 3000,
             "ssh_user": "jasons-air",
-            "default_model": "TokenAI-zer--Ternary-Bonsai-2-27B-MLX-oQ2-mtp"
+            "default_model": "default"
         },
         "KENDER": {
             "ip_hint": "192.168.1.26",
@@ -141,7 +141,7 @@
             "probe_path": "/v1/models",
             "probe_payload": null,
             "probe_timeout_sec": 8.0,
-            "default_model": "TokenAI-zer--Ternary-Bonsai-2-27B-MLX-oQ2-mtp",
+            "default_model": "default",
             "t_warmed": 0.20,
             "t_cold": 0.85
         },
@@ -202,10 +202,10 @@
     "swarm_aliases": {
         "champion_reasoner": [
             {"providerID": "my-windows-4090", "modelID": "hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q3_K_XL"},
-            {"providerID": "my-m5-mlx", "modelID": "TokenAI-zer--Ternary-Bonsai-2-27B-MLX-oQ2-mtp"}
+            {"providerID": "my-m5-mlx", "modelID": "default"}
         ],
         "champion_coder": [
-            {"providerID": "my-m5-mlx", "modelID": "TokenAI-zer--Ternary-Bonsai-2-27B-MLX-oQ2-mtp"},
+            {"providerID": "my-m5-mlx", "modelID": "default"},
             {"providerID": "my-windows-4090", "modelID": "hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q3_K_XL"}
         ],
         "fast_worker": [
@@ -226,7 +226,7 @@
         "local_bicameral": {
             "reasoner": {"providerID": "my-windows-4090", "modelID": "hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q3_K_XL"},
             "architect": {"providerID": "my-windows-4090", "modelID": "hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q3_K_XL"},
-            "coder": {"providerID": "my-m5-mlx", "modelID": "TokenAI-zer--Ternary-Bonsai-2-27B-MLX-oQ2-mtp"},
+            "coder": {"providerID": "my-m5-mlx", "modelID": "default"},
             "fallback_coder": {"providerID": "my-windows-4090", "modelID": "hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q3_K_XL"}
         }
     }

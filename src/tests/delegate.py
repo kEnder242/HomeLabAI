@@ -1072,7 +1072,7 @@ def record_swarm_telemetry(
                 task_title=f"{title} [M5 Air Map-Reduce]",
                 seat="Apple M5 Air",
                 provider="mlx_headroom",
-                model="TokenAI-zer--Ternary-Bonsai-2-27B-MLX-oQ2-mtp",
+                model=sub_inf.get("model") or "my-m5-mlx/default",
                 tokens_generated=sub_inf["completion_tokens"],
                 duration_seconds=sub_duration,
             )

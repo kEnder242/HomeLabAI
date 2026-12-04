@@ -1588,7 +1588,7 @@ class FoyerRouter:
             t0 = time.perf_counter()
             url = "http://192.168.1.46:8002/v1/chat/completions"
             payload = {
-                "model": "bonsai2",
+                "model": "default",
                 "messages": [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": prompt}
@@ -1605,7 +1605,7 @@ class FoyerRouter:
                             lat = round((time.perf_counter() - t0) * 1000, 1)
                             tokens = len(text.split())
                             return {
-                                "node": "Node Brain (MLX Bonsai 27B)",
+                                "node": "Node Brain (M5 Air :8002)",
                                 "status": "ONLINE",
                                 "latency_ms": lat,
                                 "completion": text,
