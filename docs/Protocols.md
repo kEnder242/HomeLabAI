@@ -1319,6 +1319,7 @@ Every feedback loop identified in the lab is recorded in the Loop Ledger with th
 4. **Signal Consumer (Actuator / Gate):** The downstream receptor that actively ingests the feedback and executes a state transition, retry adjustment, metric gate, or dataset mutation.
 5. **Operational Horizon / Cadence:** The temporal boundary when the loop triggers (e.g., synchronous turn boundary, sub-minute stream, nightly maintenance window, post-sprint closeout).
 6. **Lifecycle State:** Status of the feedback loop (`EMERGING`, `ACTIVE`, or `REFINED`).
+7. **Graduation & Non-Starvation Invariant (`Story 116.20`):** Rotational feedback loops (e.g., `LOOP-004` `refine_gem.py`) MUST enforce bounded pass caps (`MAX_ROTATION_PASSES = 6`) and diminishing-returns graduation (`diminishing_returns_l0` after `>= 3` consecutive zero-delta passes at L0/L1, or `rotation_pass_cap` at `6` passes) so non-improving items vacate active slots immediately without deleting archive provenance, and MUST emit honest `STALLED` ledger telemetry after `>= 2` consecutive zero-progress epochs rather than masking deadlocks as `STABLE`.
 
 
 
