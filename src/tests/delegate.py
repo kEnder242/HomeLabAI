@@ -764,7 +764,8 @@ def _probe_mcp_server() -> tuple[bool, str]:
             req = urllib.request.Request(f"http://127.0.0.1:{OPENCODE_REST_PORT}/mcp", headers={"Accept": "application/json"})
             with urllib.request.urlopen(req, timeout=3.0) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-                clara_status = data.get("clara-dna", {}).get("status")
+                clara_entry = data.get("clara_dna") or data.get("clara-dna") or {}
+                clara_status = clara_entry.get("status")
                 return clara_status == "connected", clara_status
         except Exception as e:
             return False, str(e)
@@ -2026,7 +2027,7 @@ In 1-2 brief sentences, state any blocker or ambiguity encountered during execut
                                 if tname == "task":
                                     cat = tinput.get("category", "")
                                     state_summary += f" category:{cat}"
-                                elif tname in ("ask_oracle", "clara-dna_ask_oracle"):
+                                elif tname in ("ask_oracle", "clara_dna_ask_oracle", "clara-dna_ask_oracle"):
                                     # [Story 100.19 / BKM-080] Oracle Escalation Intercept: Kill with feedback
                                     o_input = tinput if isinstance(tinput, dict) else {}
                                     o_question = o_input.get("question", str(tinput))

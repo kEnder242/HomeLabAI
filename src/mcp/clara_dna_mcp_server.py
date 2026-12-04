@@ -648,7 +648,7 @@ async def jit_read(
         "total_lines": total_lines,
         "has_cached_semantic": bool(cached_semantic),
         "content": "\n".join(body_parts),
-        "hint": "To inspect exact method implementations, call clara-dna_read(file_path, start_line=X, end_line=Y)",
+        "hint": "To inspect exact method implementations, call clara_dna_jit_read(file_path, start_line=X, end_line=Y)",
     }
 
 
