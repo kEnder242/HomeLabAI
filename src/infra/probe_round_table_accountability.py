@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import sys
+from logic.cognitive_hub import evaluate_wire_truth
 import time
 from datetime import datetime
 from pathlib import Path
@@ -332,14 +333,89 @@ async def probe_deliberation_circuit(
             }
 
         if judge_score > 0.0:
-            passed = judge_score >= min_critic
+            # [FEAT-691] Wire truth canary: bleed/delta mismatch fails the morning probe even if Judge >= 0.70
+            # NEVER compare topic against judge_critique (always false-fails). Instead:
+            # (a) Check wire_truth stage-ledger entries for event_id
+            # (b) Check persisted delivered response in journal_ledger for event_id (format bleed only)
+            wire_failed = False
+            _wire_truth_detail = None
+
+            # (a) Check stage ledger for wire_truth entries for this event_id
+            if os.path.exists(STAGE_LEDGER_PATH):
+                try:
+                    with open(
+                        STAGE_LEDGER_PATH, "r", encoding="utf-8", errors="ignore"
+                    ) as _f:
+                        for _line in _f:
+                            _line = _line.strip()
+                            if not _line or event_id not in _line:
+                                continue
+                            try:
+                                _entry = json.loads(_line)
+                            except Exception:
+                                continue
+                            if (
+                                _entry.get("stage") == "wire_truth"
+                                and _entry.get("event_id") == event_id
+                            ):
+                                _wt = _entry.get("wire_truth", {})
+                                if _wt.get("format_bleed_detected") or _wt.get(
+                                    "wire_delta_mismatch"
+                                ):
+                                    wire_failed = True
+                                    _wire_truth_detail = _wt
+                except Exception:
+                    pass
+
+            # (b) Check journal ledger for persisted delivered response for event_id (format bleed only)
+            if not wire_failed:
+                _journal_path = os.path.expanduser(
+                    "~/Dev_Lab/Portfolio_Dev/field_notes/data/journal_ledger.jsonl"
+                )
+                if os.path.exists(_journal_path):
+                    try:
+                        with open(
+                            _journal_path, "r", encoding="utf-8", errors="ignore"
+                        ) as _f:
+                            for _line in _f:
+                                _line = _line.strip()
+                                if not _line or event_id not in _line:
+                                    continue
+                                try:
+                                    _jentry = json.loads(_line)
+                                except Exception:
+                                    continue
+                                _dialogue = _jentry.get("dialogue", "")
+                                if _dialogue:
+                                    _wt = evaluate_wire_truth(_dialogue, _dialogue)
+                                    if _wt.get("format_bleed_detected"):
+                                        wire_failed = True
+                                        _wire_truth_detail = _wt
+                                    break
+                    except Exception:
+                        pass
+
+            passed = (judge_score >= min_critic) and not wire_failed
+            if wire_failed:
+                error_msg = (
+                    f"Judge score {judge_score:.2f} >= {min_critic:.2f} "
+                    f"but wire truth canary failed: "
+                    f"bleed={_wire_truth_detail.get('format_bleed_detected', False) if _wire_truth_detail else False} "
+                    f"delta={_wire_truth_detail.get('wire_delta_mismatch', False) if _wire_truth_detail else False}"
+                )
+            else:
+                error_msg = (
+                    None
+                    if passed
+                    else f"Judge score {judge_score:.2f} < {min_critic:.2f} ({judge_critique})"
+                )
             return {
-                "status": "PASS" if passed else "DEGRADED",
+                "status": "PASS" if passed else "FAIL",
                 "latency_ms": round(elapsed_ms, 2),
                 "event_id": event_id,
                 "triage_routing": triage_routing,
                 "critic_score": round(judge_score, 2),
-                "error": None if passed else f"Judge score {judge_score:.2f} < {min_critic:.2f} ({judge_critique})",
+                "error": error_msg,
                 "sovereign_quorum": True,
             }
 

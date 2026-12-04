@@ -9,6 +9,7 @@ import os
 import random
 import re
 import time
+import uuid
 import fcntl
 
 from logic.feedback_interceptor import record_feedback
@@ -1413,7 +1414,14 @@ class CognitiveHub:
             data["brain"] = token
         # Extract request ID if present
         request_id = data.get("request_id", "default")
-        buf_key = f"{request_id}_{raw_source}"
+        # [FEAT-691] Per-invocation stream ID for buffer isolation
+        stream_id = data.get("stream_id")
+        # [FEAT-691] Buffer key isolates concurrent invocations via stream_id
+        buf_key = (
+            f"{request_id}_{raw_source}_{stream_id}"
+            if stream_id
+            else f"{request_id}_{raw_source}"
+        )
 
         # [NEW] Push to waterfall queue for real-time UI delivery
         # [FEAT-361 / BKM-095] Zero UX Streaming Guardrail:
@@ -1707,9 +1715,17 @@ class CognitiveHub:
             # [Task 1.1] Spark the node and wait for full block
             node = self.residents[node_id]
 
+            # [FEAT-691] Per-invocation stream ID for buffer isolation across stages
+            stream_id = uuid.uuid4().hex[:8]
+
             # [Task 9.1] Isolated Buffer Key (Strict raw node_id match with loader/foyer stream_ingest)
             src_key = node_id.lower()
-            buf_key = f"{request_id}_{src_key}"
+            # [FEAT-691] Buffer key includes stream_id for per-invocation isolation
+            buf_key = (
+                f"{request_id}_{src_key}_{stream_id}"
+                if stream_id
+                else f"{request_id}_{src_key}"
+            )
             self.session_buffers[buf_key] = ""
 
             # [FEAT-523] Token Budget: Continuous interest multiplier pacing (de-vibed)
@@ -1737,6 +1753,7 @@ class CognitiveHub:
                         "use_lora": use_lora,
                         "response_format": response_format,
                         "request_id": request_id,
+                        "stream_id": stream_id,
                         "max_tokens": token_budget,
                         "internal": is_triage or bool(response_format),
                     },
@@ -2706,191 +2723,8 @@ class CognitiveHub:
         except Exception as e:
             logging.error(f"[HUB] Journal ledger write failed: {e}")
 
-    # [FEAT-247] Physical Audit Gate
-    async def evaluate_grounding(
-        self,
-        source,
-        text,
-        interest=0.8,
-        shutdown_event=None,
-        request_id="default",
-        rag_context="",
-        user_query="",
-    ):
-        """
-        [FEAT-227] The Grounding Gate (V5).
-        Restores character balance by prompting Pinky to critique or conversationally
-        react to Brain's technical output directly into the Chat pane.
-        """
-        if "pinky" not in self.residents or source.lower().startswith("pinky"):
-            return
 
-        # Calculate dynamic scaling based on length
-        importance = interest
-        if len(text) > 800:
-            importance = round(max(0.0, importance + 0.2), 2)
 
-        if importance <= 0.5:
-            logging.info(
-                f"[HUB] Grounding Gate skipped for {source} (Interest/Importance: {importance:.2f} <= 0.5)."
-            )
-            return
-
-        logging.info(
-            f"[HUB] Grounding Gate triggered for {source} (Interest/Importance: {importance:.2f} > 0.5)."
-        )
-        try:
-            # [FEAT-356/470] Pinky as Coherence Judge with Cartoon Persona + Grounding Blend
-            evidence_block = (
-                f"[UNDERLYING TECHNICAL EVIDENCE]:\n{rag_context}\n\n"
-                if rag_context
-                else ""
-            )
-            effective_query = user_query.strip() if user_query and user_query.strip() else text
-            critique_query = build_critic_prompt(
-                user_query=effective_query,
-                technical_summary=evidence_block or text,
-                persona_name="Pinky",
-            )
-
-            eval_schema = {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "coherence_evaluation",
-                    "schema": {
-                        "type": "object",
-                        "properties": {
-                            "score": {"type": "integer", "minimum": 1, "maximum": 5},
-                            "reasoning": {"type": "string", "description": "Grounded technical WHY of the score (internal audit telemetry only)"},
-                            "slop_found": {"type": "boolean"},
-                            "retort": {"type": "string", "description": "Pinky's authentic spoken reaction to Jason or banter with Brain, acknowledging the technical findings with character rather than repeating them verbatim"},
-                        },
-                        "required": ["score", "reasoning", "slop_found", "retort"],
-                    },
-                },
-            }
-
-            # Vibe-Aware Tone mapping
-            vibe = (
-                self.current_vibe.upper()
-                if hasattr(self, "current_vibe") and self.current_vibe
-                else "CASUAL"
-            )
-            vibe_tone = "Tone guidance: Casual, friendly, peer-to-peer."
-            if vibe == "TECHNICAL":
-                vibe_tone = "Tone guidance: Grounded, slightly critique-oriented, checking technical viability."
-            elif vibe == "HISTORICAL":
-                vibe_tone = "Tone guidance: Reflective, nostalgic, referencing previous engineering scars."
-            elif vibe == "FORENSIC":
-                vibe_tone = "Tone guidance: Cynical, investigative, auditing telemetry patterns."
-            elif vibe == "META":
-                vibe_tone = (
-                    "Tone guidance: Self-aware, observing the lab's state machine."
-                )
-            elif vibe == "OPERATIONAL":
-                vibe_tone = "Tone guidance: Direct, diagnostic-focused, emphasizing active system state and logs."
-            elif vibe == "ANALYTICAL":
-                vibe_tone = "Tone guidance: Systematic, comparative, weighting trade-offs with high objectivity."
-
-            # [FEAT-406/470] Coherence Judge Evaluation: Stream Pinky's critique directly to Brain
-            # [FEAT-470 / FEAT-523] Decouple diagnostic judge budget from conversational fuel starvation:
-            # While conversational personas scale with interest, schema-bound evaluators require a
-            # functional floor (300 tokens minimum) to emit complete JSON without mid-field truncation.
-            critic_high = calculate_pacing_ceiling("critic", interest)
-            critic_budget = max(critic_high, 300)
-            critic_pacing = f"[BUDGET]: Headroom ceiling is {critic_budget} tokens. Answer concisely within this budget; do not add conversational fluff or filler."
-            eval_text = ""
-            eval_input = (
-                f"Jason's Query:\n{effective_query}\n\nTechnical Output from Brain to evaluate:\n{text}"
-                if user_query and user_query.strip()
-                else f"Technical Output from Brain to evaluate:\n{text}"
-            )
-            async for token in self._process_node_stream(
-                "pinky",
-                critique_query,
-                eval_input,
-                "Pinky (Coherence Critic)",
-                tools=[],
-                temperature=0.2,
-                response_format=eval_schema,
-                request_id=request_id,
-                max_tokens=critic_budget,
-                behavioral_guidance=(
-                    f"{critic_pacing}\n"
-                    f"You are Pinky. Brain (through his technical compute hemisphere) has established the findings above. "
-                    f"Deliver your authentic spoken reaction directly to Jason (or banter with Brain), acknowledging Brain's technical discovery with your lively personality rather than repeating it verbatim. Never speak about yourself in the third person. {vibe_tone}"
-                ),
-            ):
-                eval_text += token
-
-            # [FEAT-470] Parse structured critic payload
-            critic_res = parse_critic_payload(eval_text)
-
-            # Log evaluations to .round_table_evals.json
-            eval_file_path = os.path.expanduser(
-                "~/Dev_Lab/HomeLabAI/.round_table_evals.json"
-            )
-            existing_evals = []
-            if os.path.exists(eval_file_path):
-                try:
-                    with open(eval_file_path, "r") as f:
-                        existing_evals = json.load(f)
-                except Exception:
-                    pass
-
-            new_eval = {
-                "timestamp": time.time(),
-                "source": source,
-                "score": critic_res.score,
-                "reasoning": critic_res.reasoning,
-                "slop_found": critic_res.slop_found,
-                "retort": critic_res.retort,
-            }
-            existing_evals.append(new_eval)
-
-            # Atomic write (.tmp + replace)
-            tmp_path = eval_file_path + ".tmp"
-            try:
-                with open(tmp_path, "w") as f:
-                    json.dump(existing_evals, f, indent=2)
-                os.replace(tmp_path, eval_file_path)
-            except Exception as e:
-                logging.error(
-                    f"[HUB] Failed to save evaluations to .round_table_evals.json: {e}"
-                )
-
-            # [FEAT-470] Broadcast internal diagnostic telemetry frame to CROSSTALK
-            if self.broadcast:
-                telemetry_frame = format_crosstalk_telemetry(
-                    source="Pinky", target=source, payload=new_eval
-                )
-                await self.broadcast(
-                    {
-                        "type": "crosstalk",
-                        "brain": f"[CRITIC TELEMETRY] Score: {critic_res.score}/5 | Slop: {critic_res.slop_found}",
-                        "brain_source": "System (Critic Telemetry)",
-                        "telemetry": telemetry_frame,
-                    }
-                )
-
-            # [FEAT-470] Demarcate internal diagnostic scorecard reasoning to CROSSTALK / telemetry only.
-            # Never append 3rd-person meta-reasoning to user-facing chat. Deliver authentic spoken retort.
-            chat_delivery = format_chat_delivery(
-                cartoon_retort=critic_res.cartoon_retort,
-                technical_summary="",
-            )
-            if chat_delivery:
-                self.turn_thought_trace["audit"] = chat_delivery  # [STORY 108.2] Primary entailment-audit key
-                self.turn_thought_trace["critique"] = chat_delivery  # [STORY 108.2] Backward-compatible alias
-                # [Story 108.27 / BKM-094 Nuked] Always dispatch Coherence Critic delivery
-                await self.execute_dispatch(
-                    chat_delivery,
-                    "Pinky (Coherence Critic)",
-                    shutdown_event=shutdown_event,
-                    final=True,
-                )
-        except Exception as e:
-            logging.error(f"[HUB] Coherence critique failed: {e}")
 
     async def _get_node_tools(self, node_id: str) -> list:
         """[SPR-41_1] Retrieve active tool names from a resident node's MCP server."""
@@ -3914,15 +3748,195 @@ class CognitiveHub:
     ) -> str:
         """[FEAT-227 / FEAT-470 / BKM-083 Stage 3.4] Pinky Entailment Audit: evaluates strategic synthesis against evidence."""
         t_crit_start = time.perf_counter()
-        await self.evaluate_grounding(
-            strategic_source,
-            strategic_response,
-            interest=interest,
-            shutdown_event=shutdown_event,
-            request_id=request_id,
-            rag_context=focus_context,
-            user_query=query,
+        # Stage 6 routes exclusively through FEAT-667 step_entailment_audit
+        # [FEAT-691] Legacy evaluate_grounding() has been excised.
+        if "pinky" not in self.residents or str(strategic_source).lower().startswith("pinky"):
+            curr_dt = getattr(self, "_last_thought_duration", 0.0)
+            self._last_thought_duration = curr_dt
+            return self.turn_thought_trace.get("audit") or self.turn_thought_trace.get("critique", "")
+
+        # Calculate dynamic scaling based on length
+        importance = interest
+        if len(strategic_response) > 800:
+            importance = round(max(0.0, importance + 0.2), 2)
+
+        if importance <= 0.5:
+            logging.info(
+                f"[HUB] Entailment Audit skipped for {strategic_source} (Importance/Importance: {importance:.2f} <= 0.5)."
+            )
+            curr_dt = getattr(self, "_last_thought_duration", 0.0)
+            self._last_thought_duration = curr_dt
+            return self.turn_thought_trace.get("audit") or self.turn_thought_trace.get("critique", "")
+
+        logging.info(
+            f"[HUB] Entailment Audit triggered for {strategic_source} (Importance/Importance: {importance:.2f} > 0.5)."
         )
+        try:
+            evidence_block = (
+                f"[UNDERLYING TECHNICAL EVIDENCE]:\n{focus_context}\n\n"
+                if focus_context
+                else ""
+            )
+            effective_query = query.strip() if query and query.strip() else strategic_response
+            critique_query = build_critic_prompt(
+                user_query=effective_query,
+                technical_summary=evidence_block or strategic_response,
+                persona_name="Pinky",
+            )
+
+            eval_schema = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "coherence_evaluation",
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "score": {"type": "integer", "minimum": 1, "maximum": 5},
+                            "reasoning": {"type": "string", "description": "Grounded technical WHY of the score (internal audit telemetry only)"},
+                            "slop_found": {"type": "boolean"},
+                            "retort": {"type": "string", "description": "Pinky's authentic spoken reaction to Jason or banter with Brain, acknowledging the technical findings with character rather than repeating them verbatim"},
+                        },
+                        "required": ["score", "reasoning", "slop_found", "retort"],
+                    },
+                },
+            }
+
+            vibe = (
+                self.current_vibe.upper()
+                if hasattr(self, "current_vibe") and self.current_vibe
+                else "CASUAL"
+            )
+            vibe_tone = "Tone guidance: Casual, friendly, peer-to-peer."
+            if vibe == "TECHNICAL":
+                vibe_tone = "Tone guidance: Grounded, slightly critique-oriented, checking technical viability."
+            elif vibe == "HISTORICAL":
+                vibe_tone = "Tone guidance: Reflective, nostalgic, referencing previous engineering scars."
+            elif vibe == "FORENSIC":
+                vibe_tone = "Tone guidance: Cynical, investigative, auditing telemetry patterns."
+            elif vibe == "META":
+                vibe_tone = (
+                    "Tone guidance: Self-aware, observing the lab's state machine."
+                )
+            elif vibe == "OPERATIONAL":
+                vibe_tone = "Tone guidance: Direct, diagnostic-focused, emphasizing active system state and logs."
+            elif vibe == "ANALYTICAL":
+                vibe_tone = "Tone guidance: Systematic, comparative, weighting trade-offs with high objectivity."
+
+            critic_high = calculate_pacing_ceiling("critic", interest)
+            critic_budget = max(critic_high, 300)
+            critic_pacing = f"[BUDGET]: Headroom ceiling is {critic_budget} tokens. Answer concisely within this budget; do not add conversational fluff or filler."
+            eval_text = ""
+            eval_input = (
+                f"Jason's Query:\n{effective_query}\n\nTechnical Output from Brain to evaluate:\n{strategic_response}"
+                if query and query.strip()
+                else f"Technical Output from Brain to evaluate:\n{strategic_response}"
+            )
+            async for token in self._process_node_stream(
+                "pinky",
+                critique_query,
+                eval_input,
+                "Pinky (Coherence Critic)",
+                tools=[],
+                temperature=0.2,
+                response_format=eval_schema,
+                request_id=request_id,
+                max_tokens=critic_budget,
+                behavioral_guidance=(
+                    f"{critic_pacing}\n"
+                    f"You are Pinky. Brain (through his technical compute hemisphere) has established the findings above. "
+                    f"Deliver your authentic spoken reaction directly to Jason (or banter with Brain), acknowledging Brain's technical discovery with your lively personality rather than repeating it verbatim. Never speak about yourself in the third person. {vibe_tone}"
+                ),
+            ):
+                eval_text += token
+
+            critic_res = parse_critic_payload(eval_text)
+
+            new_eval = {
+                "timestamp": time.time(),
+                "source": strategic_source,
+                "score": critic_res.score,
+                "reasoning": critic_res.reasoning,
+                "slop_found": critic_res.slop_found,
+                "retort": critic_res.retort,
+            }
+
+            # [FEAT-470] Broadcast internal diagnostic telemetry frame to CROSSTALK
+            if self.broadcast:
+                telemetry_frame = format_crosstalk_telemetry(
+                    source="Pinky", target=strategic_source, payload=new_eval
+                )
+                await self.broadcast(
+                    {
+                        "type": "crosstalk",
+                        "brain": f"[CRITIC TELEMETRY] Score: {critic_res.score}/5 | Slop: {critic_res.slop_found}",
+                        "brain_source": "System (Critic Telemetry)",
+                        "telemetry": telemetry_frame,
+                    }
+                )
+
+            chat_delivery = format_chat_delivery(
+                cartoon_retort=critic_res.cartoon_retort,
+                technical_summary="",
+            )
+            if chat_delivery:
+                self.turn_thought_trace["audit"] = chat_delivery  # [STORY 108.2] Primary entailment-audit key
+                self.turn_thought_trace["critique"] = chat_delivery  # [STORY 108.2] Backward-compatible alias
+                # [Story 108.27 / BKM-094 Nuked] Always dispatch Coherence Critic delivery
+                await self.execute_dispatch(
+                    chat_delivery,
+                    "Pinky (Coherence Critic)",
+                    shutdown_event=shutdown_event,
+                    final=True,
+                )
+
+                # [FEAT-691] Post-delivery reverse-delta & format-bleed canary
+                # judge_input_text = exact Pinky/Brain response text sent to entailment audit (strategic_response)
+                # delivered_text = final delivered/persisted Pinky/Brain response (chat_delivery dispatched to chat)
+                wire_truth = evaluate_wire_truth(strategic_response, chat_delivery)
+                if self.broadcast:
+                    await self.broadcast(
+                        {
+                            "type": "crosstalk",
+                            "brain": f"[WIRE_TRUTH] bleed={wire_truth['format_bleed_detected']} delta={wire_truth['wire_delta_mismatch']} ratio={wire_truth['sequence_ratio']}",
+                            "brain_source": "System (Wire Truth)",
+                            "wire_truth": wire_truth,
+                        }
+                    )
+                    # [FEAT-691] Append wire_truth to stage ledger for request_id
+                    try:
+                        _workspace_dir = os.path.abspath(
+                            os.path.join(
+                                os.path.dirname(
+                                    os.path.dirname(
+                                        os.path.dirname(os.path.abspath(__file__))
+                                    )
+                                ),
+                                "..",
+                            )
+                        )
+                        _stage_ledger_path = os.path.join(
+                            _workspace_dir,
+                            "Portfolio_Dev/field_notes/data/foyer_stage_ledger.jsonl",
+                        )
+                        os.makedirs(os.path.dirname(_stage_ledger_path), exist_ok=True)
+                        _stage_entry = {
+                            "ts": time.time(),
+                            "request_id": request_id,
+                            "event_id": request_id,
+                            "stage": "wire_truth",
+                            "status": "COMPLETED",
+                            "detail": f"bleed={wire_truth['format_bleed_detected']} delta={wire_truth['wire_delta_mismatch']} ratio={wire_truth['sequence_ratio']}",
+                            "wire_truth": wire_truth,
+                        }
+                        with open(_stage_ledger_path, "a") as _f:
+                            _f.write(json.dumps(_stage_entry, ensure_ascii=False) + "\n")
+                    except Exception as _e:
+                        logging.error(
+                            f"[HUB] Wire truth stage ledger append failed: {_e}"
+                        )
+        except Exception as e:
+            logging.error(f"[HUB] Entailment audit critique failed: {e}")
+
         curr_dt = getattr(self, "_last_thought_duration", 0.0)
         self._last_thought_duration = curr_dt + max(
             0.001, round(time.perf_counter() - t_crit_start, 3)
@@ -4653,3 +4667,43 @@ class CognitiveHub:
 # residents, a SpeculativeTriageRelay, and engine probes). The method itself
 # still runs on any lightweight/object-constructed hub at runtime.
 run_two_mice_handover = CognitiveHub._run_two_mice_handover
+
+
+def evaluate_wire_truth(judge_input_text: str, delivered_text: str) -> dict:
+    """[FEAT-691] Post-Delivery Reverse-Delta Check & Format-Bleed Canary.
+
+    Runs post-delivery with zero streaming delay. Flags:
+      - wire_delta_mismatch: True if the SequenceMatcher ratio over
+        whitespace-normalized texts falls below 0.98.
+      - format_bleed_detected: True if the delivered prose contains leaked
+        critic JSON keys ('"score":', '"reason":', '"verdict":') or raw
+        XML tool tags ('<tool_call>', '</tool_call>').
+    Returns a dict with both flags plus the sequence ratio.
+    """
+    import re as _re
+    from difflib import SequenceMatcher
+
+    def _normalize_ws(s: str) -> str:
+        if not s:
+            return ""
+        return _re.sub(r"\s+", " ", s).strip()
+
+    ji = _normalize_ws(judge_input_text)
+    dt = _normalize_ws(delivered_text)
+
+    ratio = SequenceMatcher(None, ji, dt).ratio() if (ji or dt) else 1.0
+    wire_delta_mismatch = ratio < 0.98
+
+    delivered_str = delivered_text or ""
+    leak_keys = ('"score":', '"reason":', '"verdict":')
+    xml_tags = ("<tool_call>", "</tool_call>")
+    format_bleed_detected = any(k in delivered_str for k in leak_keys) or any(
+        t in delivered_str for t in xml_tags
+    )
+
+    return {
+        "format_bleed_detected": bool(format_bleed_detected),
+        "wire_delta_mismatch": bool(wire_delta_mismatch),
+        "sequence_ratio": round(ratio, 4),
+        "passed": not (format_bleed_detected or wire_delta_mismatch),
+    }
