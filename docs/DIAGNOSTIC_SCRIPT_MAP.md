@@ -150,7 +150,8 @@ Surgical tools for the Portfolio_Dev "Face" pipeline. Use these when the Slow Bu
 
 | Tool | Path | V4 Status | Goal |
 | :--- | :--- | :--- | :--- |
-| **[SCR-067] Mass Scan Engine** | `Portfolio_Dev/field_notes/mass_scan.py` | **ACTIVE** | [P9] Continuous background scanner processing the 18-year archive. |
+| **[SCR-067] Mass Scan Engine** | `Portfolio_Dev/field_notes/mass_scan.py` | **RETIRED (Helper Library Only)** | [SPR-116.21] Continuous daemon loop retired (`INS-051`/`FEAT-416`). Retained solely as helper library for `hallway_protocol()`, `distill_journal_ledger()`, and `synthesize_career_mesh()`. |
+| **[SCR-107] Sparse Daytime Nibbler** | `Portfolio_Dev/field_notes/nibble_v2.py` | **ACTIVE** | [SPR-110/116.21 / FEAT-416 / INS-051] Oneshot daytime archive nibbler (native default `limit=2`, Foyer WS preemption via `should_yield()`), scheduled every 30 min (`*:00,:30`, quiet `02:00–05:59`) by `~/.config/systemd/user/field-notes-nibbler.timer`. |
 | **[SCR-068] Site Synthesizer** | `Portfolio_Dev/field_notes/build_site.py` | **ACTIVE** | Compiles static search index and cache-busted HTML pages. |
 | **Artifact Sync** | `src/bridge_burn_to_rag.py` | [NEW] Indexes the physical asset catalog (files.html) into RAG. |
 
