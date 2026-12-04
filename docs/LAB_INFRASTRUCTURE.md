@@ -424,11 +424,15 @@
 2.  **API Identifiers & Key/Token Locations**:
     *   **Cloudflare Account ID**: `c58aa4580ff695cce2f611177d2173a5`
     *   **Zone ID (`jason-lab.dev`)**: `c560564464f6202dde62e8e67649f79c`
+    *   **Notes Access App ID (`notes.jason-lab.dev`)**: `8a77121a-5cd3-4f3e-aaf0-4df2cd07cfe1` (Precedence 1 VIP Fast-Pass + Precedence 2 Doorbell Knock; Story 75.5)
+    *   **Active Cloudflare REST API Token (Bearer)**: `/home/jallred/.secrets/cloudflare_token` (`chmod 0600`, `Gemini z87` token; overridable via `CLOUDFLARE_API_TOKEN` / `CF_API_TOKEN` env var).
+        *   *Never use `Portfolio_Dev/monitor/secrets.json` for Cloudflare — that file is PagerDuty-only (`PAGERDUTY_ROUTING_KEY`).*
+        *   *Other external token files in `/home/jallred/.secrets/` (all untracked): `cloudflare_token`, `bitbucket_token`, `hf_token` (see also `LAB-124` for `/home/jallred/.config/homelab/`).*
     *   **Tunnel Credentials File**: `/home/jallred/.cloudflared/7e416f2e-b7dc-4088-937f-ee6ca913dcbb.json`
     *   **Origin Certificate & Embedded Token**: `/home/jallred/.cloudflared/cert.pem`
         *   *Contains base64 Argo Tunnel Token scoped for DNS routing & tunnel lifecycle.*
-    *   **Zero Trust Access Audit Permissions**:
-        *   Querying edge login audit logs via `https://api.cloudflare.com/client/v4/accounts/{account_id}/access/logs/access_requests` requires an API Token with `com.cloudflare.api.account.access:read` scope (set via `CLOUDFLARE_API_TOKEN` environment variable).
+    *   **Authoritative Utility Scripts & Zero Trust Access Audit**:
+        *   **`Portfolio_Dev/field_notes/utils/list_access_logins.py`** (`[SCR-106]`) — Primary Zero Trust login auditor. Automatically loads `/home/jallred/.secrets/cloudflare_token` and queries `/accounts/{account_id}/access/users` (unique user registry + latest login timestamps), `/access/logs/access_requests` (last 24h access events on free tier), `/access/apps`, plus local Foyer ledgers. *(Supersedes deleted legacy `Portfolio_Dev/monitor/scan_cloudflare.py` and `HomeLabAI/src/debug/*cf*.py`.)*
 
 ### LAB-021: Cross-Node Ambient Memory Mesh & Tailscale ClaraDB Ingress
 **Objective**: Enable remote client nodes (e.g. M5 MacBook Air) running Antigravity CLI / AGY to securely access ClaraDB (port 8001) and shared ICM ambient memory over Tailscale without public exposure.
