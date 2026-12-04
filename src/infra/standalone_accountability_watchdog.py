@@ -104,8 +104,10 @@ def is_pid_alive(pid: int) -> bool:
 def check_gpu_power_clamp():
     """Check 1: Live GPU Power Limit Verification (<= max_watts)."""
     thresholds = load_thresholds()
-    max_watts = float(thresholds.get("gpu_power_clamp", {}).get("max_watts", 170.0))
-    target_watts = float(thresholds.get("gpu_power_clamp", {}).get("target_watts", 165.0))
+    gpu_cfg = thresholds.get("gpu_power_clamp", {})
+    flat_target = float(thresholds.get("power_clamp_watts", 250.0))
+    target_watts = float(gpu_cfg.get("target_watts", flat_target))
+    max_watts = float(gpu_cfg.get("max_watts", flat_target + 10.0))
     try:
         res = subprocess.run(
             ["nvidia-smi", "--query-gpu=power.limit", "--format=csv,noheader,nounits"],
@@ -871,36 +873,7 @@ def audit_and_emit_digest(run_live_probe: bool = True):
     # [Story 971] Append this audit run to the single-home interleaved JSONL ledger consumed by status.html
     append_accountability_ledger(digest)
 
-    # [FEAT-607 / BKM-066 / Story 108.15B AR-3] Stamp watchdog failure into watchdog_status.json
-    # Only populate nightly_dialogue.json if missing/empty so real dream debates are never erased!
-    if overall_status != "PASS":
-        watchdog_status_path = OUTPUT_DIR / "watchdog_status.json"
-        try:
-            discrepancy_str = "; ".join(discrepancies) if discrepancies else "Unspecified pipeline failure"
-            dialogue_payload = {
-                "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                "topic": "Nightly Accountability Sentinel (Watchdog)",
-                "content": f"🚨 **[ACCOUNTABILITY AUDIT: {overall_status}]**\n\n**Checks Passed:** {passed_count}/{total_count}\n**Discrepancies:** {discrepancy_str}\n\n_Detected by Standalone Morning Accountability Watchdog (FEAT-619)._"
-            }
-            tmp_watchdog = OUTPUT_DIR / "watchdog_status.json.tmp"
-            with open(tmp_watchdog, "w", encoding="utf-8") as df:
-                json.dump(dialogue_payload, df, indent=4)
-                df.flush()
-                os.fsync(df.fileno())
-            os.replace(tmp_watchdog, watchdog_status_path)
-            logger.info(f"✅ Stamped watchdog failure notice into {watchdog_status_path}")
-
-            dialogue_path = OUTPUT_DIR / "nightly_dialogue.json"
-            if not dialogue_path.exists() or dialogue_path.stat().st_size == 0:
-                tmp_dialogue = OUTPUT_DIR / "nightly_dialogue.json.tmp"
-                with open(tmp_dialogue, "w", encoding="utf-8") as df:
-                    json.dump(dialogue_payload, df, indent=4)
-                    df.flush()
-                    os.fsync(df.fileno())
-                os.replace(tmp_dialogue, dialogue_path)
-                logger.info(f"✅ Populated missing nightly_dialogue fallback from watchdog")
-        except Exception as de:
-            logger.warning(f"Failed to stamp watchdog failure notice: {de}")
+    # [Story 116.19 / FEAT-685] watchdog_status.json retired — single canonical home is daily_accountability_digest.json
 
     # Broadcast Neural Pager / Alert
     if overall_status != "PASS":

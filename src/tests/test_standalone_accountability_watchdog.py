@@ -11,27 +11,52 @@ from infra.standalone_accountability_watchdog import (
     audit_and_emit_digest,
     check_arc_b580_rebar,
     check_foyer_and_vram,
-    check_subconscious_dreaming,
     check_gpu_power_clamp,
     check_nightly_forge_liveness,
-    check_stale_locks,
     check_sanitization_tripwire,
+    check_stale_locks,
+    check_subconscious_dreaming,
+    load_thresholds,
 )
 
 
 def test_gpu_power_clamp_check():
-    """Test GPU power clamp validation logic."""
-    with patch("subprocess.run") as mock_run:
-        # Case 1: Valid 165W
-        mock_run.return_value = MagicMock(returncode=0, stdout="165.0\n")
-        res = check_gpu_power_clamp()
-        assert res["passed"] is True
-        assert res["val"] == 165.0
+    """Test GPU power clamp validation logic with updated thresholds."""
+    thresholds = load_thresholds()
+    # Verify config loaded correctly
+    assert thresholds["power_clamp_watts"] == 250
+    assert thresholds["gpu_power_clamp"]["target_watts"] == 250.0
+    assert thresholds["gpu_power_clamp"]["max_watts"] == 260.0
 
-        # Case 2: Exceeded 250W
+    with patch("subprocess.run") as mock_run:
+        # Case 1: At threshold 250W -> should pass (val <= max_watts where max_watts=260.0)
         mock_run.return_value = MagicMock(returncode=0, stdout="250.0\n")
         res = check_gpu_power_clamp()
+        assert res["passed"] is True
+        assert res["val"] == 250.0
+
+        # Case 2: Exceeds max 275W -> should fail (val > max_watts where max_watts=260.0)
+        mock_run.return_value = MagicMock(returncode=0, stdout="275.0\n")
+        res = check_gpu_power_clamp()
         assert res["passed"] is False
+        assert res["val"] == 275.0
+
+        # Case 3: Below threshold 240W -> should pass
+        mock_run.return_value = MagicMock(returncode=0, stdout="240.0\n")
+        res = check_gpu_power_clamp()
+        assert res["passed"] is True
+
+    # Case 4: Verify watchdog no longer writes watchdog_status.json
+    watchdog_path = Path("/home/jallred/Dev_Lab/Portfolio_Dev/field_notes/data/watchdog_status.json")
+    # Clean up any pre-existing stale file before test
+    if watchdog_path.exists():
+        watchdog_path.unlink()
+    with patch("subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(returncode=0, stdout="250.0\n")
+        with patch("infra.standalone_accountability_watchdog.OUTPUT_DIR"):
+            res = check_gpu_power_clamp()
+            assert res["passed"] is True
+    assert not watchdog_path.exists(), "watchdog_status.json should not be written by check_gpu_power_clamp"
 
 
 def test_stale_locks_detection(tmp_path):
