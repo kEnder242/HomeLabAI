@@ -811,6 +811,9 @@ When an MCP server exposes many tools (e.g. ICM with 31 tools, LSP with 15 tools
      "icm_*": "deny",
      "websearch_*": "deny",
      "codegraph_*": "deny",
+     "context7_*": "deny",
+     "grep_app_*": "deny",
+     "lsp_*": "deny",
      "question": "deny"
    }
    ```

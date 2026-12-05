@@ -221,14 +221,14 @@
     *   **Primary IP**: `192.168.1.46` (Wired Ethernet `en5` over Orbi Netgear RBR760 router).
     *   **Remote Admin SSH**: `ssh jasons-air@192.168.1.46`.
 2.  **Active Software Stack & Ports**:
-    *   **MLX OpenAI REST API Server**: `http://192.168.1.46:8000/v1` (`mlx_lm.server`).
-    *   **Headroom Proxy**: `http://192.168.1.46:8002/v1` (TurboQuant 4-bit KV Cache, 131k context, model aliases `default`, `bonsai2`).
-    *   **Active Model**: `TokenAI-zer--Ternary-Bonsai-2-27B-MLX-oQ2-mtp` (Ternary Qwen3.8-27B frontier reasoning in ~7.2GB RAM with native MTP).
+    *   **oMLX v0.8.5 Daemon (Loopback)**: `http://127.0.0.1:8000/v1` (`/Users/jallred/LLM/.venv-omlx-0.8.5/bin/omlx serve`, loopback-bound per oMLX 0.8.5 non-loopback `--api-key` policy).
+    *   **Headroom Proxy (LAN Gateway)**: `http://192.168.1.46:8002/v1` (`control_api.py`, `affine8` 8-bit KV Cache, 128k context, dynamic model alias `default` → `Tess-4.5-26B-A3B-oQ3e`, rollback aliases `bonsai2`, `27b`).
+    *   **Active Model**: `Tess-4.5-26B-A3B-oQ3e` (`migtissera/Tess-4.5-26B-A3B` text-only `oQ3e` MoE 3B-active in `12.2 GB` on disk / `13.10 GB` resident RAM with bundled DSpark MTP & optional DFlash2 drafter; `~38.6–41.8 tok/s` sustained, `0.42s` TTFT).
     *   **Open-WebUI Dashboard**: `http://192.168.1.46:3000` (Port 3000 visual management UI).
 3.  **Paths & Environment Relaunch Recipes**:
-    *   **MLX Venv**: `/Users/jallred/.venv-mlx/bin/mlx_lm.server --model TokenAI-zer--Ternary-Bonsai-2-27B-MLX-oQ2-mtp --host 0.0.0.0 --port 8000`
+    *   **oMLX v0.8.5 Service**: `~/M5-Local-oMLX/omlx_service.sh` (`com.jallred.omlx.service` + `com.jallred.omlx.control`, parallel rollback venv `.venv-omlx` `0.6.4`).
     *   **Open-WebUI Venv**: `OPENAI_API_BASE_URL="http://127.0.0.1:8000/v1" WEBUI_AUTH=False ~/.venv-webui/bin/open-webui serve --port 3000 --host 0.0.0.0`
-    *   **Model Storage**: `~/.cache/huggingface/hub/`
+    *   **Model Storage**: `~/.omlx/models/Tess-4.5-26B-A3B-oQ3e` & `~/.cache/huggingface/hub/`
 4.  **Async 131K Evaluation & Two-Lane Feedback Loop**:
     *   Driven by `src/nodes/mlx_judge_node.py`. Evaluates full 131K turn traces asynchronously without delaying initial response streaming.
     *   **Factual/Archive Feedback**: Corrections route to ChromaDB (`:8001`) and `refine_gem.py`.
@@ -452,10 +452,10 @@
 
 1. **Silicon Node Port Map & Endpoints**:
    * **Node Brain (Apple M5 Air / `192.168.1.46`)**:
-     * **Raw oMLX Daemon**: Port `8000` (`http://192.168.1.46:8000/v1`) — Raw OpenAI-compatible inference engine running `TokenAI-zer--Ternary-Bonsai-2-27B-MLX-oQ2-mtp` in PQ2_0 ternary format (~7.2 GB RAM).
-     * **Headroom Proxy**: Port `8002` (`http://192.168.1.46:8002/v1`) — **Mandatory harness entrypoint** (`BKM-047`/`BKM-051`). Manages prompt prefill buffers via `headroom.compress()`, `--initial-cache-blocks 2048`, `--hot-cache-max-size 2GB`, and dynamic TurboQuant 4-bit KV quantization under macOS Metal `--memory-guard-gb 28` with NVMe SSD prefix offloading.
-     * **Context & Output Limits**: 131,072 context window / 8,192 output ceiling.
-     * **Reasoning Profile**: Suppressed. Emits direct deterministic code, JSON, and tool calls via `extra_body: {"enable_thinking": False}` or `POST /thinking`.
+     * **Raw oMLX v0.8.5 Daemon**: Loopback `127.0.0.1:8000` (`omlx serve`) running `Tess-4.5-26B-A3B-oQ3e` (`oQ3e` MoE 3B-active, `13.10 GB` resident RAM, `affine8` KV, DSpark/DFlash2 drafter; `bonsai2` retained as instant rollback).
+     * **Headroom Proxy**: Port `8002` (`http://192.168.1.46:8002/v1`) — **Mandatory LAN harness entrypoint** (`BKM-047`/`BKM-051`). Routes dynamic `"default"` model alias, manages prompt prefill buffers via `headroom.compress()`, `affine8` 8-bit KV quantization (~`2.3 GB` at 128k), and per-request `reasoning_effort` / `enable_thinking` passthrough (`preserve_thinking: false`, `temp=0.25`, `repeat_penalty=1.0`) under `--memory-guard-gb 28` (`24.6 GB` soft guard).
+     * **Context & Output Limits**: 131,072 context window / 24,576 output ceiling.
+     * **Reasoning Profile**: Per-request controlled (`reasoning_effort: "low"/"minimal"` for OpenCode L3 workers; `enable_thinking: false` / `reasoning_effort: "none"` for real-time Stage 3 Brain & Triage; `preserve_thinking: false` to protect KV prefix cache).
    * **Node KENDER (Windows RTX 4090 24GB / `192.168.1.26`)**:
      * **Ollama Engine**: Port `11434` (`http://192.168.1.26:11434`) running `hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q3_K_XL` or `qwen3.8:nothink`.
      * **LiteLLM Kender Gateway**: Port `11435` (`http://127.0.0.1:11435/v1`) — **Mandatory harness entrypoint on Host Linux** (`LAB-116`/`BKM-079`). Managed via systemd service `litellm-kender.service` using `/home/jallred/Dev_Lab/HomeLabAI/config/litellm_kender.yaml`. Translates OpenAI `/v1/chat/completions` directly to Ollama's native `/api/chat` with `extra_body.options.enable_thinking: false` and root `"think": false`. Eliminates reasoning deadlocks and JSON payload truncation at the gateway layer.
@@ -485,14 +485,14 @@
    * **Direct JSON & Streaming**: Full transparency preserved: tool calls and structured JSON emit immediately with sub-second TTFT and zero reasoning token exhaustion.
    * **Passthrough**: Forwards `/v1/models` directly to Ollama.
 
-### LAB-117: M5 Air PQ2_0 Ternary Serving & Headroom Port Routing Standard
+### LAB-117: M5 Air `Tess-4.5-26B-A3B-oQ3e` Serving & Headroom Port Routing Standard
 **Objective**: Codify the serving baseline, memory topology, and routing requirements for Node Brain (Apple Silicon M5 Air 32GB).
 
-1. **Hardware & Serving Baseline**:
-   * **Model**: `TokenAI-zer--Ternary-Bonsai-2-27B-MLX-oQ2-mtp` (Bonsai 2, Qwen3.8-27B ternary weights).
-   * **Quantization Format**: PQ2_0 (Power-of-Two 2-Bit Packing). Weights occupy ~7.21 GB RAM with 100% native SIMD32 Metal kernel alignment and 1-cycle GPU instruction bit-shift unpacking.
-   * **Memory Budget**: With `--memory-guard-gb 28`, M5 Air maintains $>20\text{ GB}$ of free unified RAM above model weights.
-   * **Prefill & Cache Tuning**: `--initial-cache-blocks 2048`, `--hot-cache-max-size 2GB`, and 32GB NVMe SSD cache directory (`/Users/jallred/.cache/dflash/prefix_l2`) handle L2 prefix cache spillover.
+1. **Hardware & Serving Baseline (Upgraded 2026-12-04 from Bonsai 2 `PQ2_0`):**
+   * **Model**: `Tess-4.5-26B-A3B-oQ3e` (`migtissera/Tess-4.5-26B-A3B`, local `oQ3e` text-only MoE 3B-active + bundled DSpark MTP / optional `Inkling-2-Mini-DFlash2` drafter; `bonsai2` retained as `<10s` rollback).
+   * **Quantization & KV Format**: `oQ3e` (`12.2 GB` on disk: 8-bit attn/embed, 6-bit `lm_head`, 3-bit MoE experts + `606M` DSpark) with **`affine8` 8-bit KV cache** (`~1.15 MB` per 64-tok block → `~2.3 GB` at 128k). Actual resident RAM **`13.10 GB`**, leaving **`~11.5 GB` headroom** to the `24.6 GB` oMLX soft guard (`28.0 GB` kernel wired limit).
+   * **Sampling & Thinking Defaults**: Tool/JSON-safe defaults (`temperature=0.25`, `top_p=0.95`, `repetition_penalty=1.0`, `preserve_thinking=false`); per-request `reasoning_effort` (`low`/`minimal` for L3 workers, `none` for real-time Brain/Triage).
+   * **Prefill & Cache Tuning**: `omlx 0.8.5` (`--initial-cache-blocks 2048`, `--hot-cache-max-size 2GB`, NAX banded attention) with NVMe SSD prefix cache spillover (`/Users/jallred/.cache/dflash/prefix_l2`).
 
 2. **Routing & Client Invariant**:
    * Internal orchestrators and sovereign judge nodes (`mlx_judge_node.py`) MUST route requests to port `8002` (`http://192.168.1.46:8002/v1`).
