@@ -30,6 +30,9 @@ def log_telemetry_event(
     tokens_generated: int,
     duration_seconds: float,
     raw_throughput_tok_s: float = None,
+    ttft_ms: float = None,
+    decode_duration_s: float = None,
+    wall_throughput_tok_s: float = None,
 ):
     """
     [FEAT-498 / FEAT-504] Unified Telemetry Logger:
@@ -70,6 +73,16 @@ def log_telemetry_event(
         else:
             tp = None
 
+        # [Story 116.27] TTFT + net decode window fields
+        if ttft_ms is not None:
+            ttft_s = round(max(0.0, float(ttft_ms) / 1000.0), 4)
+        else:
+            ttft_s = 0.0
+        if decode_duration_s is not None:
+            net_decode = round(float(decode_duration_s), 3)
+        else:
+            net_decode = round(max(0.0, raw_dur - ttft_s), 3)
+
         # 1. Append to live_usage_stream.jsonl only if duration >= 1.0s (filter sub-second div-0 anomalies)
         if raw_dur >= 1.0:
             record = {
@@ -86,6 +99,11 @@ def log_telemetry_event(
                 "duration_seconds": round(duration_seconds, 2),
                 "throughput_tok_s": tp,
                 "workflow_velocity_tok_s": workflow_velocity,
+                "ttft_ms": round(float(ttft_ms), 2) if ttft_ms is not None else 0.0,
+                "ttft_s": ttft_s,
+                "decode_duration_s": net_decode,
+                "decode_tok_s": tp,
+                "wall_throughput_tok_s": round(float(wall_throughput_tok_s), 2) if wall_throughput_tok_s is not None else workflow_velocity,
             }
             with open(STREAM_JSONL_PATH, "a", encoding="utf-8") as f:
                 f.write(json.dumps(record) + "\n")

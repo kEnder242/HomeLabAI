@@ -5077,26 +5077,35 @@ class FoyerRouter:
                     from infra.cumulative_telemetry import log_telemetry_event
 
                     node_lower = node_name.lower()
+
+                    eng_upper = str(engine_type or "").upper()
+                    if eng_upper == "OMLX" or "mlx" in eng_upper.lower() or "architect" in node_lower:
+                        seat = "Apple M5 Air"
+                    elif eng_upper == "VLLM":
+                        seat = "Hybrid GPU (2080 Ti + Arc B580)"
+                    elif eng_upper == "OLLAMA":
+                        seat = "Windows 4090RTX" if ("brain" in node_lower or "thought" in node_lower) else "Hybrid GPU (2080 Ti + Arc B580)"
+                    else:
+                        seat = "Windows 4090RTX" if ("brain" in node_lower or "thought" in node_lower) else "Hybrid GPU (2080 Ti + Arc B580)"
+
                     if "brain" in node_lower:
-                        seat = "Windows 4090RTX"
                         display_name = "Brain (Archive)"
                     elif "thought" in node_lower:
-                        seat = "Windows 4090RTX"
                         display_name = "Deep Thought"
                     elif "pinky" in node_lower:
-                        seat = "Linux 2080ti"
                         display_name = "Pinky (Response)"
                     elif "lab" in node_lower:
-                        seat = "Linux 2080ti"
                         display_name = "Lab (Triage)"
                     elif "architect" in node_lower:
-                        seat = "Apple M5 Air"
                         display_name = "Architect"
                     else:
-                        seat = "Linux 2080ti"
                         display_name = node_name or "Resident Node"
 
-                    raw_tp = round(total_tokens / duration_s, 2)
+                    ttft_s = max(0.0, float(ttft_ms or 0.0) / 1000.0)
+                    decode_dur_s = duration_s - ttft_s if duration_s > ttft_s else 0.0
+                    wall_tp = round(total_tokens / duration_s, 2) if duration_s > 0 else None
+                    raw_tp = round(total_tokens / decode_dur_s, 2) if decode_dur_s >= 1.0 else None
+
                     log_telemetry_event(
                         source=f"Web Intercom ({display_name})",
                         task_title=f"Mice Turn: {display_name}",
@@ -5105,6 +5114,9 @@ class FoyerRouter:
                         model=model,
                         tokens_generated=total_tokens,
                         duration_seconds=duration_s,
+                        ttft_ms=ttft_ms,
+                        decode_duration_s=decode_dur_s,
+                        wall_throughput_tok_s=wall_tp,
                         raw_throughput_tok_s=raw_tp,
                     )
                 except Exception as tel_err:
