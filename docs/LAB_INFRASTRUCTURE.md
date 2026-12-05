@@ -453,7 +453,7 @@
 1. **Silicon Node Port Map & Endpoints**:
    * **Node Brain (Apple M5 Air / `192.168.1.46`)**:
      * **Raw oMLX v0.8.5 Daemon**: Loopback `127.0.0.1:8000` (`omlx serve`) running `Tess-4.5-26B-A3B-oQ3e` (`oQ3e` MoE 3B-active, `13.10 GB` resident RAM, `affine8` KV, DSpark/DFlash2 drafter; `bonsai2` retained as instant rollback).
-     * **Headroom Proxy**: Port `8002` (`http://192.168.1.46:8002/v1`) — **Mandatory LAN harness entrypoint** (`BKM-047`/`BKM-051`). Routes dynamic `"default"` model alias, manages prompt prefill buffers via `headroom.compress()`, `affine8` 8-bit KV quantization (~`2.3 GB` at 128k), and per-request `reasoning_effort` / `enable_thinking` passthrough (`preserve_thinking: false`, `temp=0.25`, `repeat_penalty=1.0`) under `--memory-guard-gb 28` (`24.6 GB` soft guard).
+     * **Headroom Proxy**: Port `8002` (`http://192.168.1.46:8002/v1`) — **Mandatory LAN harness entrypoint** (`BKM-047`/`BKM-051`). Routes dynamic `"default"` model alias, manages prompt prefill buffers via selective `headroom.compress()` (auto-bypassed for OpenCode/agentic tool-calling payloads via `_should_skip_headroom_compress()` in `control_api.py` and client `"options": {"compress": false}` / `X-Headroom-Compress: off`), `affine8` 8-bit KV quantization (~`2.3 GB` at 128k), and per-request `reasoning_effort` / `enable_thinking` passthrough (`preserve_thinking: false`, `temp=0.25`, `repeat_penalty=1.0`) under `--memory-guard-gb 28` (`24.6 GB` soft guard).
      * **Context & Output Limits**: 131,072 context window / 24,576 output ceiling.
      * **Reasoning Profile**: Per-request controlled (`reasoning_effort: "low"/"minimal"` for OpenCode L3 workers; `enable_thinking: false` / `reasoning_effort: "none"` for real-time Stage 3 Brain & Triage; `preserve_thinking: false` to protect KV prefix cache).
    * **Node KENDER (Windows RTX 4090 24GB / `192.168.1.26`)**:
@@ -496,8 +496,8 @@
 
 2. **Routing & Client Invariant**:
    * Internal orchestrators and sovereign judge nodes (`mlx_judge_node.py`) MUST route requests to port `8002` (`http://192.168.1.46:8002/v1`).
-   * Port 8002 engages `control_api.py` sidecar with transparent Headroom compression (`headroom.compress()`).
-   * **Anti-Truncation Standard**: Client-side prompt lobotomies (arbitrarily clipping prompts to 32k/64k) are strictly forbidden. The combination of PQ2_0 weights, 2048 initial cache blocks, and Headroom compression natively supports full 131,072 token context ingestion.
+   * Port 8002 engages `control_api.py` sidecar with **selective** Headroom compression: `headroom.compress()` compresses long conversational/RAG prompts, while `_should_skip_headroom_compress()` (live on M5 Air as of `M5-Local-oMLX` `bc43d8a`) + client `"options": {"compress": false}` (`opencode.json`) automatically bypass compression on OpenCode/agentic tool-calling requests so verbatim code blueprints are never mangled.
+   * **Anti-Truncation Standard**: Client-side prompt lobotomies (arbitrarily clipping prompts to 32k/64k) are strictly forbidden. The combination of `oQ3e` weights + `affine8` 8-bit KV cache (`~2.3 GB` at 128k), `2048` initial cache blocks, and selective Headroom compression natively supports full 128k–131,072 token context ingestion (superseding the Sprint 108.0 `PQ2_0` Bonsai 2 baseline).
 
 3. **Resource & Safety Limits**:
    * Configured with `MemoryHigh=250M` and `MemoryMax=500M` to maintain negligible memory footprint (~40MB resident).
