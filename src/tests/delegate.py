@@ -2356,11 +2356,23 @@ In 1-2 brief sentences, state any blocker or ambiguity encountered during execut
             sys.exit(1)
 
         raw_tp = None
+        timing = {}
         if isinstance(post_result, dict):
             timing = post_result.get("info", {}).get("timing") or post_result.get("info", {}).get("time") or {}
             gen_s = timing.get("generation") or timing.get("eval_duration") or timing.get("eval_time")
             if gen_s and float(gen_s) > 0 and isinstance(tokens, dict) and tokens.get("output", 0) > 0:
                 raw_tp = round(float(tokens["output"]) / float(gen_s), 2)
+
+        # [Story 116.27B] Single-turn pure generation fallback for raw_tp (Metric 1 Standard: never divide by macro multi-turn session duration)
+        if raw_tp is None and isinstance(timing, dict):
+            t_created = timing.get("created")
+            t_completed = timing.get("completed")
+            has_tools = any(isinstance(p, dict) and p.get("type") == "tool" for p in parts)
+            if t_created and t_completed and float(t_completed) > float(t_created) and not has_tools and isinstance(tokens, dict):
+                turn_s = (float(t_completed) - float(t_created)) / 1000.0
+                out_tok = int((tokens.get("output", 0) or 0) + (tokens.get("reasoning", 0) or 0))
+                if 1.0 <= turn_s <= 60.0 and out_tok > 5:
+                    raw_tp = round(out_tok / turn_s, 2)
 
         record_swarm_telemetry(
             story_num, sprint_num, title, model_obj, duration, tokens, len(full_text), start_time=start_time, raw_tp=raw_tp

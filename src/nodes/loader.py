@@ -906,6 +906,7 @@ class BicameralNode:
                 "temperature": temperature,
                 "repetition_penalty": repetition_penalty,
                 "stream": True,
+                "stream_options": {"include_usage": True},
                 "stop": [
                     "\nUser:",
                     "\nPinky:",
@@ -1013,9 +1014,10 @@ class BicameralNode:
         ttft_ms = 0.0
         t0 = time.time()
         first_token = True
+        stream_meta = {"first_token_time": None, "usage_completion_tokens": None}
         try:
             stream_iter = (
-                self._stream_vllm(engine["url"], payload)
+                self._stream_vllm(engine["url"], payload, stream_meta=stream_meta)
                 if engine["type"] in ("VLLM", "OMLX")
                 else self._stream_ollama(engine["url"], payload)
             )
@@ -1030,11 +1032,16 @@ class BicameralNode:
             duration_s = time.time() - t0
             self._mirror_trace("recv", full_response)
 
+            # [FEAT-T20.1] Use stream_meta for authoritative TTFT and token count
+            if stream_meta["first_token_time"] is not None:
+                ttft_ms = (stream_meta["first_token_time"] - t0) * 1000.0
+            final_tokens = stream_meta["usage_completion_tokens"] or token_count
+
             # [FEAT-T20.1] Emit telemetry event for hub collection
             self._emit_telemetry(
                 request_id=request_id,
                 ttft_ms=ttft_ms,
-                total_tokens=token_count,
+                total_tokens=final_tokens,
                 duration_s=duration_s,
                 engine_type=engine.get("type", ""),
                 model=engine.get("model", ""),
@@ -1165,7 +1172,7 @@ class BicameralNode:
 
         threading.Thread(target=_send_http, daemon=True).start()
 
-    async def _stream_vllm(self, url, payload):
+    async def _stream_vllm(self, url, payload, stream_meta=None):
         """[FEAT-233] vLLM token generator."""
         async with aiohttp.ClientSession() as session:
             try:
@@ -1236,11 +1243,28 @@ class BicameralNode:
                                     break
                                 try:
                                     data = json.loads(decoded[6:])
-                                    token = data["choices"][0]["delta"].get(
-                                        "content", ""
-                                    )
-                                    if token:
-                                        yield token
+                                    if (
+                                        stream_meta is not None
+                                        and isinstance(data.get("usage"), dict)
+                                        and data["usage"].get("completion_tokens")
+                                    ):
+                                        stream_meta["usage_completion_tokens"] = int(
+                                            data["usage"]["completion_tokens"]
+                                        )
+                                    choices = data.get("choices") or []
+                                    if choices:
+                                        delta = choices[0].get("delta") or {}
+                                        reasoning = delta.get("reasoning_content") or ""
+                                        content = delta.get("content") or ""
+                                        if (
+                                            (reasoning or content)
+                                            and stream_meta is not None
+                                            and stream_meta.get("first_token_time")
+                                            is None
+                                        ):
+                                            stream_meta["first_token_time"] = time.time()
+                                        if content:
+                                            yield content
                                 except Exception:
                                     continue
             except aiohttp.ClientPayloadError as pe:
