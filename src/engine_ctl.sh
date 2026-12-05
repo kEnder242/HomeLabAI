@@ -309,8 +309,18 @@ start_moe_cuda_rpc() {
     alias_base=$(derive_model_alias "$model_path")
 
     # Dynamically detect Intel Arc B580 Vulkan device index
+    # Prefer vulkaninfo --summary GPU index; fall back to RPC_BIN -h device listing;
+    # never abort the start path if either probe is absent or fails.
     local b580_dev
-    b580_dev=$("$RPC_BIN" -h 2>&1 | grep -i "Arc" | awk -F':' '{print $2}' | awk '{print "Vulkan"$1}' | head -n 1 || true)
+    b580_dev=""
+    if command -v vulkaninfo >/dev/null 2>&1; then
+        b580_dev=$(vulkaninfo --summary 2>/dev/null | awk 'BEGIN{IGNORECASE=1} /^GPU[0-9]+:/{idx=$1; gsub(/[^0-9]/,"",idx)} /deviceName/ && /Arc|B580/{print idx; exit}' || true)
+    fi
+    if [[ -z "$b580_dev" ]]; then
+        b580_dev=$("$RPC_BIN" -h 2>&1 | grep -i "Arc" | awk -F':' '{print $2}' | awk '{print "Vulkan"$1}' | head -n 1 || true)
+    else
+        b580_dev="Vulkan${b580_dev}"
+    fi
     b580_dev="${b580_dev:-Vulkan0}"
 
     # Ensure RPC server is running on loopback port 50052

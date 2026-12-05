@@ -117,6 +117,13 @@ def classify_changed_files(repo_name: str, files: list[str]) -> tuple[int, list[
         if _is_passive(f):
             continue
 
+        # Threshold-only configs hot-reload on any repo; all other config/*.json
+        # remain DEEP_RESET (see the HomeLabAI branch below).
+        if f.startswith("config/") and f.endswith("_thresholds.json"):
+            required_level = max(required_level, LEVEL_SOFT_RELOAD)
+            reasons.append(f"{f} (Threshold Config Soft Reload)")
+            continue
+
         if repo_name == "HomeLabAI":
             if f in ATTENDANT_CORE_FILES:
                 attendant_changed = True

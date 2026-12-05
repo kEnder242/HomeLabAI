@@ -7,6 +7,7 @@ and adheres to BKM-062 Zero-Work Exit Invariant.
 """
 
 import json
+import os
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -78,9 +79,42 @@ async def test_dream_cycle_zero_work_fails(mock_archive):
     manager = DreamManager(mock_archive)
     telemetry = await manager.run_cycle()
     assert telemetry is not None
-    assert telemetry["status"] in ("FAIL", "DEGRADED")
+    assert telemetry["status"] in ("FAIL", "DEGRADED", "SATURATED")
     assert telemetry["turns_synthesized"] == 0
     assert telemetry["items_refined"] == 0
+    if telemetry["status"] == "SATURATED":
+        assert telemetry["archive_fresh"] is True
+        assert telemetry["error"] is None
+    else:
+        assert telemetry["error"] is not None
+
+
+@pytest.mark.asyncio
+async def test_dream_cycle_zero_work_stale_archive_fails(mock_archive, monkeypatch):
+    """BL-116.4: A genuinely stale archive (missing latest_synthesis_gems.json) must FAIL, not SATURATED."""
+    orig_exists = os.path.exists
+
+    def fake_exists(path):
+        if str(path).endswith("latest_synthesis_gems.json"):
+            return False
+        return orig_exists(path)
+
+    monkeypatch.setattr(os.path, "exists", fake_exists)
+
+    stream_resp = MagicMock()
+    stream_resp.content = [MagicMock(text=json.dumps({"documents": [], "ids": []}))]
+    cab_resp = MagicMock()
+    cab_resp.content = [MagicMock(text=json.dumps([]))]
+
+    mock_archive.call_tool.side_effect = [
+        stream_resp,  # get_stream_dump
+        cab_resp,  # list_cabinet
+    ]
+
+    manager = DreamManager(mock_archive)
+    telemetry = await manager.run_cycle()
+    assert telemetry is not None
+    assert telemetry["status"] == "FAIL"
     assert telemetry["error"] is not None
 
 

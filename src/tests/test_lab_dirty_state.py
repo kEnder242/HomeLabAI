@@ -73,15 +73,23 @@ def test_classify_config_infrastructure_json_deep_reset():
     assert level == LEVEL_DEEP_RESET
 
 
-def test_classify_config_thresholds_json_deep_reset():
+def test_classify_config_thresholds_json_soft_reload():
     level, _, _ = classify_changed_files("HomeLabAI", ["config/lab_accountability_thresholds.json"])
+    assert level == LEVEL_SOFT_RELOAD
+
+
+def test_classify_config_infrastructure_vs_thresholds():
+    """BL-116.5: infrastructure.json stays DEEP_RESET; *_thresholds.json is SOFT_RELOAD."""
+    level, _, _ = classify_changed_files("HomeLabAI", ["config/watchdog_thresholds.json"])
+    assert level == LEVEL_SOFT_RELOAD
+    level, _, _ = classify_changed_files("HomeLabAI", ["config/infrastructure.json"])
     assert level == LEVEL_DEEP_RESET
 
 
 def test_evaluate_config_json_passive_only_false():
     with mock.patch(
         "infra.lab_dirty_state._get_changed_files_between",
-        return_value=["config/lab_accountability_thresholds.json"],
+        return_value=["config/infrastructure.json"],
     ):
         result = evaluate_commit_drift("/tmp/HomeLabAI", "abc1234", "def5678")
     assert result["passive_only"] is False
