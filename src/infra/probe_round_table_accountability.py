@@ -18,6 +18,9 @@ import logging
 import os
 import re
 import sys
+_SRC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _SRC_DIR not in sys.path:
+    sys.path.insert(0, _SRC_DIR)
 from logic.cognitive_hub import evaluate_wire_truth
 import time
 from datetime import datetime
