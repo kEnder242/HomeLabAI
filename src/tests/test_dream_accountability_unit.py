@@ -209,3 +209,93 @@ async def test_wait_for_foyer_turn_idle_tracks_intent_id() -> None:
     )
     assert ok is True
     assert calls["n"] == 3
+
+
+# [FEAT-127.1 / Story 116.18] Per-batch dedup + atomic write-back
+@pytest.mark.asyncio
+async def test_dream_cycle_batch_dedup_and_writeback(tmp_path, monkeypatch):
+    """Three consecutive refinement dreams dedup a 3-item batch, then saturate."""
+    sector_file = tmp_path / "sector.json"
+    items = [
+        {"id": "it1", "summary": "Alpha gem summary number one", "impact_level": 3, "refinement_level": 0, "rank": 4},
+        {"id": "it2", "summary": "Bravo gem summary number two", "impact_level": 3, "refinement_level": 0, "rank": 4},
+        {"id": "it3", "summary": "Charlie gem summary number three", "impact_level": 3, "refinement_level": 0, "rank": 4},
+    ]
+    items[0]["summary"] = "Alpha gem summary number one"
+    sector_file.write_text(json.dumps(items, indent=2))
+
+    list_tables_resp = MagicMock()
+    list_tables_resp.content = [MagicMock(text=json.dumps(["sector.json"]))]
+    read_doc_resp = MagicMock()
+    read_doc_resp.content = [MagicMock(text=sector_file.read_text())]
+    archive = MagicMock()
+    archive.call_tool = AsyncMock(
+        side_effect=lambda name, arguments=None: (
+            list_tables_resp
+            if name == "list_archive_tables"
+            else (read_doc_resp if name == "read_document" else MagicMock())
+        )
+    )
+
+    import dream_cycle
+
+    refined = ("Refined " + "x" * 70)
+    orig_think = dream_cycle.remote_brain_think
+    dream_cycle.remote_brain_think = AsyncMock(return_value=refined)
+    try:
+        manager = DreamManager(archive, archive_dirs=[str(tmp_path)])
+        r1 = await manager.run_refinement_dream()
+        r2 = await manager.run_refinement_dream()
+        r3 = await manager.run_refinement_dream()
+        r4 = await manager.run_refinement_dream()
+        assert r1 is True
+        assert r2 is True
+        assert r3 is True
+        assert r4 is False
+        assert len(manager.seen_keys) == 3
+        on_disk = json.loads(sector_file.read_text())
+        assert len(on_disk) == 3
+        for it in on_disk:
+            assert it["refinement_level"] == 1
+            assert it["passes"] == 1
+            assert it["last_dreamed_at"] is not None
+            assert it.get("refined_summary") == refined.strip()
+            assert "id" in it and "summary" in it  # original keys preserved
+    finally:
+        dream_cycle.remote_brain_think = orig_think
+
+
+# [FEAT-127.1 / Story 116.18] Failed inference returns False + no write-back
+@pytest.mark.asyncio
+async def test_dream_cycle_failed_inference_returns_false(tmp_path, monkeypatch):
+    """A 'Synthesis Error' payload must return False and leave the archive untouched."""
+    sector_file = tmp_path / "sector.json"
+    items = [
+        {"id": "it1", "summary": "Alpha gem summary number one", "impact_level": 3, "refinement_level": 0, "rank": 4},
+    ]
+    sector_file.write_text(json.dumps(items, indent=2))
+    before_text = sector_file.read_text()
+
+    list_tables_resp = MagicMock()
+    list_tables_resp.content = [MagicMock(text=json.dumps(["sector.json"]))]
+    read_doc_resp = MagicMock()
+    read_doc_resp.content = [MagicMock(text=before_text)]
+    archive = MagicMock()
+    archive.call_tool = AsyncMock(
+        side_effect=lambda name, arguments=None: (
+            list_tables_resp
+            if name == "list_archive_tables"
+            else (read_doc_resp if name == "read_document" else MagicMock())
+        )
+    )
+
+    import dream_cycle
+
+    orig_think = dream_cycle.remote_brain_think
+    dream_cycle.remote_brain_think = AsyncMock(return_value="Synthesis Error: timeout")
+    try:
+        manager = DreamManager(archive, archive_dirs=[str(tmp_path)])
+        assert await manager.run_refinement_dream() is False
+        assert sector_file.read_text() == before_text  # unmodified
+    finally:
+        dream_cycle.remote_brain_think = orig_think

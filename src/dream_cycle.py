@@ -170,8 +170,17 @@ async def remote_brain_think(prompt, context, wait_for_idle=True, poll_interval_
 
 
 class DreamManager:
-    def __init__(self, archive):
+    def __init__(self, archive, archive_dirs=None):
         self.archive = archive
+        self.seen_keys: set[str] = set()
+        self.archive_dirs = (
+            archive_dirs
+            if archive_dirs is not None
+            else [
+                os.path.join(BASE_DIR, "../Portfolio_Dev/field_notes/data"),
+                os.path.join(BASE_DIR, "data"),
+            ]
+        )
 
     async def run_cycle(self):
         """[FEAT-607 / LAB-110] Accountable Dream Cycle with Telemetry & Zero-Work Guard."""
@@ -302,6 +311,10 @@ class DreamManager:
         random.shuffle(target_files)
         target_file = None
         target_item = None
+        target_key = None
+
+        def _dedup_key(fname, item):
+            return f"{fname}::{item.get('id') or item.get('summary', '')[:80]}"
 
         # Scan candidate files to find an un-saturated gem
         for candidate_file in target_files:
@@ -340,8 +353,16 @@ class DreamManager:
                     and "[STRATEGIC_ANCHOR]" not in i.get("summary", "")
                 ]
             if candidates:
+                # Per-batch dedup: keep only items whose key is not already in self.seen_keys
+                fresh = [
+                    i
+                    for i in candidates
+                    if _dedup_key(candidate_file, i) not in self.seen_keys
+                ]
+                if not fresh:
+                    continue
                 # Prefer highest impact first
-                candidates.sort(
+                fresh.sort(
                     key=lambda x: (
                         int(x.get("impact_level", 1) if str(x.get("impact_level", 1)).isdigit() else 1),
                         int(x.get("rank", 0) if str(x.get("rank", 0)).isdigit() else 0),
@@ -349,7 +370,8 @@ class DreamManager:
                     reverse=True,
                 )
                 target_file = candidate_file
-                target_item = candidates[0]
+                target_item = fresh[0]
+                target_key = _dedup_key(candidate_file, target_item)
                 break
 
         if not target_item or not target_file:
@@ -366,7 +388,53 @@ class DreamManager:
         )
 
         # Trigger the refinement
-        await remote_brain_think(prompt, json.dumps(target_item))
+        result = await remote_brain_think(prompt, json.dumps(target_item))
+        if (
+            not isinstance(result, str)
+            or not result.strip()
+            or result.strip().startswith("Synthesis Error")
+            or result.strip().startswith("Error:")
+        ):
+            logging.warning(f"[DREAM] Refinement inference returned non-green payload: {str(result)[:120]}")
+            return False
+        self.seen_keys.add(target_key)
+        # Atomic archive write-back: update ONLY the matched item, preserving all existing keys
+        resolved_path = target_file if os.path.isabs(target_file) else None
+        if resolved_path is None:
+            for d in self.archive_dirs:
+                candidate_path = os.path.join(d, target_file)
+                if os.path.exists(candidate_path):
+                    resolved_path = candidate_path
+                    break
+        if resolved_path is not None and os.path.exists(resolved_path):
+            try:
+                with open(resolved_path, "r", encoding="utf-8") as rf:
+                    disk_items = json.load(rf)
+                matched = None
+                for it in disk_items:
+                    if _dedup_key(target_file, it) == target_key:
+                        matched = it
+                        break
+                if matched is None:
+                    matched = target_item
+                prev_level = int(matched.get("refinement_level", 0) or 0)
+                matched["refinement_level"] = min(3, prev_level + 1)
+                matched["passes"] = int(matched.get("passes", 0) or 0) + 1
+                matched["last_dreamed_at"] = datetime.now().isoformat()
+                _res = result.strip()
+                if (
+                    len(_res) >= 50
+                    and _res != str(matched.get("summary", "")).strip()
+                    and not _res.startswith("Intent ")
+                ):
+                    matched["refined_summary"] = _res
+                tmp_path = f"{resolved_path}.tmp"
+                with open(tmp_path, "w", encoding="utf-8") as wf:
+                    json.dump(disk_items, wf, indent=2)
+                os.replace(tmp_path, resolved_path)
+            except Exception as e:
+                logging.error(f"[DREAM] Atomic archive write-back failed for {resolved_path}: {e}")
+                return False
 
         # Storage (Mark the intent in the Behavioral DNA)
         summary_text = str(target_item.get("summary") or target_item.get("description") or "")
