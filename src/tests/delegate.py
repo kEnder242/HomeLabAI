@@ -206,6 +206,41 @@ def _trigger_ambient_hook_telemetry(
     return {"status": "FAILED"}
 
 
+def _fetch_cloud_ambient_grounding(story_num: int, title: str, details: str, agent: str) -> str:
+    """[Story 116.26A] POST Cloud/Oracle ambient_recall with invocationNum>=2 (NON-WAKEUP).
+
+    invocationNum MUST be >= 2 so ambient_recall runs ChromaDB semantic DNA recall
+    instead of Turn-1 ICM Session Wake-Up. Wraps injected context in a HISTORICAL
+    CONTEXT ONLY fence so ambient DNA never overrides the assigned story target.
+    Returns "" on any exception or empty steps (silent no-op).
+    """
+    try:
+        req_payload = json.dumps(
+            {
+                "prompt": f"{title} {details[:300]}",
+                "invocationNum": 2,
+                "agent": agent,
+            }
+        ).encode("utf-8")
+        amb_req = urllib.request.Request(
+            "http://127.0.0.1:8765/ambient_recall",
+            data=req_payload,
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(amb_req, timeout=0.50) as amb_resp:
+            amb_data = json.loads(amb_resp.read().decode("utf-8"))
+            steps = amb_data.get("injectSteps", [])
+            if steps and "ephemeralMessage" in steps[0]:
+                return (
+                    "[HISTORICAL CONTEXT ONLY — DO NOT OVERRIDE ASSIGNED STORY TARGET]\n"
+                    f"{steps[0]['ephemeralMessage']}\n"
+                    "---\n\n"
+                )
+    except Exception:
+        pass
+    return ""
+
+
 
 def _nuke_all_sessions():
     """[BKM-034] Unconditionally abort all in-flight and orphaned sessions on OpenCode REST port 4097."""
@@ -1338,9 +1373,34 @@ def _write_conductor_notes(target_files: str | None, sprint_num: int, story_num:
     .jit_cache/clara_conductor_notes.json (with /tmp fallback), which the `jit_research` / `research`
     tool serves back to workers as "empirical findings" instead of letting them
     unconstrainedly wander the repo.
+
+    [Story 116.26A] Resume guard: if the conductor notes already contain a staged
+    blueprint for this story (non-empty), do NOT overwrite — preserve Atlas's
+    staged blueprint across session resume.
     """
     if not target_files:
         return
+    # [Story 116.26A] Preserve staged notes on resume: never overwrite existing staged blueprint.
+    jit_cache_dir = os.path.expanduser("~/Dev_Lab/.jit_cache")
+    _existing_notes_path = os.path.join(jit_cache_dir, "clara_conductor_notes.json")
+    if os.path.isfile(_existing_notes_path):
+        try:
+            with open(_existing_notes_path, "r", encoding="utf-8") as _ef:
+                _existing = json.load(_ef)
+            if isinstance(_existing, dict) and _existing:
+                for _f in [f.strip() for f in target_files.split(",") if f.strip()]:
+                    _entry = _existing.get(_f)
+                    if isinstance(_entry, dict) and (
+                        _entry.get("plan_content")
+                        or _entry.get("patch_blueprint")
+                        or (str(_entry.get("story", "")) == str(story_num) and _entry.get("notes"))
+                    ):
+                        sys.stderr.write(
+                            f"[*] Conductor notes preserved on resume for story {story_num} (skipping overwrite)\n"
+                        )
+                        return
+        except Exception:
+            pass
     jit_cache_dir = os.path.expanduser("~/Dev_Lab/.jit_cache")
     os.makedirs(jit_cache_dir, exist_ok=True)
     notes_paths = [
@@ -1819,33 +1879,15 @@ Sprint Reference: {effective_sprint_doc}
             "Bypassed ambient recall for local silicon to preserve KENDER 4090 / M5 Air context budget",
         )
     else:
-        try:
-            req_payload = json.dumps(
-                {
-                    "prompt": f"{title} {details[:300]}",
-                    "invocationNum": 1,
-                    "agent": agent,
-                }
-            ).encode("utf-8")
-            amb_req = urllib.request.Request(
-                "http://127.0.0.1:8765/ambient_recall",
-                data=req_payload,
-                headers={"Content-Type": "application/json"},
+        ambient_grounding_block = _fetch_cloud_ambient_grounding(
+            story_num, title, details, agent
+        )
+        if ambient_grounding_block:
+            log_step(
+                story_num,
+                "AMBIENT_HOOK",
+                "Active ambient recall injected for Cloud/Oracle",
             )
-            with urllib.request.urlopen(amb_req, timeout=0.50) as amb_resp:
-                amb_data = json.loads(amb_resp.read().decode("utf-8"))
-                steps = amb_data.get("injectSteps", [])
-                if steps and "ephemeralMessage" in steps[0]:
-                    ambient_grounding_block = (
-                        f"{steps[0]['ephemeralMessage']}\n\n---\n\n"
-                    )
-                    log_step(
-                        story_num,
-                        "AMBIENT_HOOK",
-                        "Active ambient recall injected for Cloud/Oracle",
-                    )
-        except Exception:
-            pass
 
     if local_only and effective_sprint_doc:
         tier1_block = f"""[TIER 1: SPRINT REFERENCE]
