@@ -12,6 +12,7 @@ and verifies query coverage across all historical spans (Sep - Nov 2026).
 import datetime
 import json
 import os
+import statistics
 import subprocess
 import sys
 from collections import defaultdict
@@ -164,37 +165,68 @@ def generate_openmetrics_text() -> str:
                 val = float(ttft)
                 lines.append(f'moe_model_ttft_seconds{{node="{esc_seat}"}} {val:.4f} {ts:.3f}')
 
-    # Model Decode Tokens
-    lines.append("# TYPE moe_model_decode_tokens gauge")
-    lines.append("# HELP moe_model_decode_tokens Output tokens generated in decode phase")
+    # Synchronized Decode Tokens + Decode Duration with explicit Option 1A era labels
+    ERA_CUTOFFS = {
+        "M5 Air": 1796457600.0,  # 2026-12-05 00:00 PST (Tess-4.5-26B-A3B-oQ3e cutover)
+        "Hybrid GPU (2080 Ti + Arc B580)": 1793923200.0,  # 2026-11-06 00:00 UTC (MoE era)
+    }
+
+    def classify_era(seat_name: str, timestamp: float) -> str:
+        cutoff = ERA_CUTOFFS.get(seat_name)
+        return "current" if (cutoff is None or timestamp >= cutoff) else "legacy"
+
+    synced_pairs = defaultdict(list)  # (seat, era) -> [(ts, toks, dur)]
     for seat, records in entries_by_seat.items():
-        esc_seat = escape_label(seat)
-        last_ts = None
+        last_ts_by_era = {}
         for ts, entry in records:
             toks = entry.get("tokens_generated")
-            if toks is not None and float(toks) > 0:
-                if last_ts is not None and ts <= last_ts:
-                    ts = last_ts + 0.001
-                last_ts = ts
-                val = float(toks)
-                lines.append(f'moe_model_decode_tokens{{node="{esc_seat}"}} {val:.0f} {ts:.3f}')
-
-    # Model Decode Duration
-    lines.append("# TYPE moe_model_decode_duration_seconds gauge")
-    lines.append("# HELP moe_model_decode_duration_seconds Net decode duration in seconds")
-    for seat, records in entries_by_seat.items():
-        esc_seat = escape_label(seat)
-        last_ts = None
-        for ts, entry in records:
             dur = entry.get("decode_duration_s")
             if dur is None:
-                dur = float(entry.get("duration_seconds", 0.0)) - float(entry.get("ttft_s", 0.0))
-            if dur is not None and float(dur) > 0:
-                if last_ts is not None and ts <= last_ts:
-                    ts = last_ts + 0.001
-                last_ts = ts
-                val = float(dur)
-                lines.append(f'moe_model_decode_duration_seconds{{node="{esc_seat}"}} {val:.4f} {ts:.3f}')
+                ttft = entry.get("ttft_s")
+                if ttft is None and entry.get("ttft_ms") is not None:
+                    ttft = float(entry["ttft_ms"]) / 1000.0
+                dur = float(entry.get("duration_seconds", 0.0)) - float(ttft or 0.0)
+            if toks is None or dur is None:
+                continue
+            toks_f = float(toks)
+            dur_f = float(dur)
+            if toks_f > 5.0 and dur_f >= 1.0:
+                era = classify_era(seat, ts)
+                prev_ts = last_ts_by_era.get(era)
+                adj_ts = (prev_ts + 0.001) if (prev_ts is not None and ts <= prev_ts) else ts
+                last_ts_by_era[era] = adj_ts
+                synced_pairs[(seat, era)].append((adj_ts, toks_f, dur_f))
+
+    # Model Decode Tokens (synchronized timestamp with Duration)
+    lines.append("# TYPE moe_model_decode_tokens gauge")
+    lines.append("# HELP moe_model_decode_tokens Output tokens generated in decode phase")
+    for (seat, era), pts in synced_pairs.items():
+        esc_seat = escape_label(seat)
+        for ts, toks_f, _ in pts:
+            lines.append(f'moe_model_decode_tokens{{node="{esc_seat}",era="{era}"}} {toks_f:.0f} {ts:.3f}')
+
+    # Model Decode Duration (synchronized timestamp with Tokens)
+    lines.append("# TYPE moe_model_decode_duration_seconds gauge")
+    lines.append("# HELP moe_model_decode_duration_seconds Net decode duration in seconds")
+    for (seat, era), pts in synced_pairs.items():
+        esc_seat = escape_label(seat)
+        for ts, _, dur_f in pts:
+            lines.append(f'moe_model_decode_duration_seconds{{node="{esc_seat}",era="{era}"}} {dur_f:.4f} {ts:.3f}')
+
+    # Model Decode Theil-Sen Median Trendlines (tok/s) — seeded at era start & end so last_over_time(...[120d]) spans entire era
+    lines.append("# TYPE moe_model_decode_trendline_tok_s gauge")
+    lines.append("# HELP moe_model_decode_trendline_tok_s Outlier-resistant Theil-Sen median decode throughput slope (tok/s)")
+    min_floor = 1791417600.0
+    for (seat, era), pts in synced_pairs.items():
+        in_win = [toks_f / dur_f for ts, toks_f, dur_f in pts if ts >= min_floor and toks_f <= 600.0 and dur_f <= 30.0]
+        if len(in_win) >= 3:
+            esc_seat = escape_label(seat)
+            med = statistics.median(in_win)
+            first_ts = pts[0][0]
+            latest_ts = pts[-1][0]
+            lines.append(f'moe_model_decode_trendline_tok_s{{node="{esc_seat}",era="{era}",algo="theil_sen_v1"}} {med:.2f} {first_ts:.3f}')
+            if latest_ts > first_ts:
+                lines.append(f'moe_model_decode_trendline_tok_s{{node="{esc_seat}",era="{era}",algo="theil_sen_v1"}} {med:.2f} {latest_ts:.3f}')
 
     # -------------------------------------------------------------
     # 3. Sovereign Swarm Token Trajectory (Tokens per Sprint / Run)

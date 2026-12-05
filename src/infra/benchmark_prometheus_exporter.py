@@ -9,8 +9,11 @@ import http.server
 import json
 import logging
 import os
+import statistics
 import sys
 import threading
+import time
+from collections import defaultdict
 from typing import Any
 
 from prometheus_client import CollectorRegistry, Gauge, generate_latest
@@ -62,6 +65,80 @@ ROUND_TABLE_TURN = Gauge(
     registry=REGISTRY,
 )
 
+# 4. Decode Generation Efficiency Scatter & Theil-Sen Trendlines (used by panel 8)
+MODEL_DECODE_TOKENS = Gauge(
+    "moe_model_decode_tokens",
+    "Output tokens generated in decode phase",
+    ["node", "era"],
+    registry=REGISTRY,
+)
+MODEL_DECODE_DURATION = Gauge(
+    "moe_model_decode_duration_seconds",
+    "Net decode duration in seconds (t_wall - t_TTFT)",
+    ["node", "era"],
+    registry=REGISTRY,
+)
+MODEL_DECODE_TRENDLINE = Gauge(
+    "moe_model_decode_trendline_tok_s",
+    "Outlier-resistant Theil-Sen median decode throughput slope (tok/s)",
+    ["node", "era", "algo"],
+    registry=REGISTRY,
+)
+
+SEAT_MAP = {
+    "Windows 4090RTX": "Kender 4090",
+    "Hybrid GPU (2080 Ti + Arc B580)": "Hybrid GPU (2080 Ti + Arc B580)",
+    "Linux 2080ti": "Hybrid GPU (2080 Ti + Arc B580)",
+    "Apple M5 Air": "M5 Air",
+    "Cloud Swarm": "Cloud Swarm",
+}
+ERA_CUTOFFS = {
+    "M5 Air": 1796457600.0,  # 2026-12-05 00:00 PST (Tess-4.5-26B-A3B-oQ3e cutover)
+    "Hybrid GPU (2080 Ti + Arc B580)": 1793923200.0,  # 2026-11-06 00:00 UTC (MoE era)
+}
+USAGE_STREAM_PATH = "/home/jallred/Dev_Lab/Portfolio_Dev/field_notes/data/live_usage_stream.jsonl"
+
+
+def normalize_node_and_era(raw_seat: str, ts: float) -> tuple[str, str]:
+    node = SEAT_MAP.get(raw_seat, raw_seat or "Hybrid GPU (2080 Ti + Arc B580)")
+    cutoff = ERA_CUTOFFS.get(node)
+    era = "current" if (cutoff is None or ts >= cutoff) else "legacy"
+    return node, era
+
+
+def refresh_theil_sen_trendlines(usage_path: str = USAGE_STREAM_PATH) -> None:
+    if not os.path.exists(usage_path):
+        return
+    ratios: dict[tuple[str, str], list[float]] = defaultdict(list)
+    min_floor = 1791417600.0  # 2026-10-08
+    try:
+        with open(usage_path, "r") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    r = json.loads(line)
+                except Exception:
+                    continue
+                ts = float(r.get("timestamp") or 0.0)
+                tok = float(r.get("tokens_generated") or 0.0)
+                dur = r.get("decode_duration_s")
+                if dur is None:
+                    dur = float(r.get("duration_seconds") or 0.0) - float(r.get("ttft_s") or 0.0)
+                dur = float(dur or 0.0)
+                if ts >= min_floor and 5.0 < tok <= 600.0 and 1.0 <= dur <= 30.0:
+                    raw_seat = r.get("seat") or r.get("node") or "Hybrid GPU (2080 Ti + Arc B580)"
+                    node, era = normalize_node_and_era(raw_seat, ts)
+                    ratios[(node, era)].append(tok / dur)
+        for (node, era), vals in ratios.items():
+            if len(vals) >= 3:
+                MODEL_DECODE_TRENDLINE.labels(node=node, era=era, algo="theil_sen_v1").set(
+                    round(statistics.median(vals), 2)
+                )
+    except Exception as exc:
+        logger.warning(f"[EXPORTER] Failed to refresh Theil-Sen trendlines: {exc}")
+
 
 def update_from_round_table_entry(entry: dict[str, Any]):
     deltas = entry.get("deltas_elapsed_s") or entry.get("deltas") or {}
@@ -88,21 +165,32 @@ def update_from_round_table_entry(entry: dict[str, Any]):
 
 
 def update_from_usage_stream_entry(entry: dict[str, Any]):
-    node = entry.get("seat") or entry.get("node") or "Hybrid GPU (2080 Ti + Arc B580)"
-    tp = entry.get("throughput_tok_s")
+    raw_seat = entry.get("seat") or entry.get("node") or "Hybrid GPU (2080 Ti + Arc B580)"
+    ts = float(entry.get("timestamp") or time.time())
+    node, era = normalize_node_and_era(raw_seat, ts)
+    tp = entry.get("throughput_tok_s") or entry.get("decode_tok_s")
     dur = float(entry.get("duration_seconds", 0.0))
+    dec_dur = entry.get("decode_duration_s")
+    ttft_s = entry.get("ttft_s")
+    if ttft_s is None and "ttft_ms" in entry and entry["ttft_ms"] is not None:
+        ttft_s = float(entry["ttft_ms"]) / 1000.0
+    if dec_dur is None:
+        dec_dur = dur - float(ttft_s or 0.0)
+    dec_dur = float(dec_dur or 0.0)
     toks = float(entry.get("tokens_generated", 0))
 
     if tp and float(tp) > 0:
         tp_float = float(tp)
         MODEL_THROUGHPUT.labels(node=node).set(tp_float)
         MODEL_ITL.labels(node=node).set(1.0 / tp_float)
-    if "ttft_s" in entry:
-        MODEL_TTFT.labels(node=node).set(float(entry["ttft_s"]))
-    elif "ttft_ms" in entry:
-        MODEL_TTFT.labels(node=node).set(float(entry["ttft_ms"]) / 1000.0)
+    if ttft_s is not None and float(ttft_s) > 0:
+        MODEL_TTFT.labels(node=node).set(float(ttft_s))
+    if toks > 5.0 and dec_dur >= 1.0:
+        MODEL_DECODE_TOKENS.labels(node=node, era=era).set(toks)
+        MODEL_DECODE_DURATION.labels(node=node, era=era).set(dec_dur)
+        refresh_theil_sen_trendlines()
     logger.info(
-        f"[PROMETHEUS PUSH] Usage stream entry ingested for {node}: {toks} tok / {dur}s"
+        f"[PROMETHEUS PUSH] Usage stream entry ingested for {node} ({era}): {toks} tok / {dec_dur:.2f}s"
     )
 
 
@@ -158,6 +246,7 @@ class ExporterHandler(http.server.BaseHTTPRequestHandler):
 
 
 def run_server(port: int = PORT):
+    refresh_theil_sen_trendlines()
     server = http.server.ThreadingHTTPServer(("127.0.0.1", port), ExporterHandler)
     logger.info(
         f"[EXPORTER] Benchmark Prometheus Exporter listening on http://127.0.0.1:{port}/metrics"
