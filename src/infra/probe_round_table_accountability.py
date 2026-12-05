@@ -249,6 +249,7 @@ async def probe_deliberation_circuit(
     base_url: str,
     topic: str = "Audit active silicon residency and memory topology.",
     max_wait_seconds: Optional[float] = None,
+    require_wire_truth: bool = False,
 ) -> dict[str, Any]:
     """
     Injects a synthetic probe query and monitors physical ledgers for ground-truth
@@ -341,6 +342,7 @@ async def probe_deliberation_circuit(
             # (a) Check wire_truth stage-ledger entries for event_id
             # (b) Check persisted delivered response in journal_ledger for event_id (format bleed only)
             wire_failed = False
+            wire_truth_entry_found = False
             _wire_truth_detail = None
 
             # (a) Check stage ledger for wire_truth entries for this event_id
@@ -361,6 +363,7 @@ async def probe_deliberation_circuit(
                                 _entry.get("stage") == "wire_truth"
                                 and _entry.get("event_id") == event_id
                             ):
+                                wire_truth_entry_found = True
                                 _wt = _entry.get("wire_truth", {})
                                 if _wt.get("format_bleed_detected") or _wt.get(
                                     "wire_delta_mismatch"
@@ -398,13 +401,19 @@ async def probe_deliberation_circuit(
                     except Exception:
                         pass
 
-            passed = (judge_score >= min_critic) and not wire_failed
+            wire_missing_failure = bool(require_wire_truth and not wire_truth_entry_found)
+            passed = (judge_score >= min_critic) and not wire_failed and not wire_missing_failure
             if wire_failed:
                 error_msg = (
                     f"Judge score {judge_score:.2f} >= {min_critic:.2f} "
                     f"but wire truth canary failed: "
                     f"bleed={_wire_truth_detail.get('format_bleed_detected', False) if _wire_truth_detail else False} "
                     f"delta={_wire_truth_detail.get('wire_delta_mismatch', False) if _wire_truth_detail else False}"
+                )
+            elif wire_missing_failure:
+                error_msg = (
+                    f"Judge score {judge_score:.2f} >= {min_critic:.2f} "
+                    f"but required wire_truth stage ledger entry missing for event_id={event_id}"
                 )
             else:
                 error_msg = (
@@ -418,6 +427,7 @@ async def probe_deliberation_circuit(
                 "event_id": event_id,
                 "triage_routing": triage_routing,
                 "critic_score": round(judge_score, 2),
+                "wire_truth_verified": wire_truth_entry_found,
                 "error": error_msg,
                 "sovereign_quorum": True,
             }
