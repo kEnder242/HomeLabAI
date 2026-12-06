@@ -57,6 +57,7 @@
     "daytime_node_residency": "PERMANENT_RESIDENT",
     "vram_hibernation_level": 2,
     "preferred_triage_engine": "M5_AIR",
+    "triage_additive_union": {"enabled": false, "grace_window_ms": 600},
     "interest_pacing": {
         "enabled": true,
         "token_multiplier": 150,
