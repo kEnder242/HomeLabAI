@@ -206,9 +206,15 @@ class MLXAsyncJudge:
             target_url = f"{c_url}/v1/chat/completions"
             cand_payload = dict(payload)
             cand_payload["model"] = c_model
-            # [FEAT-680 / BKM-079] Gateway and native hardware reasoning lever
+            # [FEAT-680 / BKM-079 / SPR-117.6] Per-request minimal reasoning effort + lossless structured JSON
             cand_payload["think"] = False
-            cand_payload["extra_body"] = {"options": {"enable_thinking": False}, "think": False}
+            cand_payload["reasoning_effort"] = "minimal"
+            cand_payload["compress"] = False
+            cand_payload["extra_body"] = {
+                "options": {"enable_thinking": False},
+                "think": False,
+                "reasoning_effort": "minimal",
+            }
 
             try:
                 async with aiohttp.ClientSession() as session:

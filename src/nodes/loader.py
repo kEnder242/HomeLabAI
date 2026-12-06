@@ -210,6 +210,7 @@ class BicameralNode:
             response_format: dict = None,
             request_id: str = "default",
             max_tokens: int = 1500,
+            reasoning_effort: str = None,
         ) -> str:
             """
             [FEAT-240.2] The Relay Pattern: Standard-compliant 'Thinking' turn.
@@ -266,6 +267,7 @@ class BicameralNode:
                     tools=tools,
                     response_format=response_format,
                     request_id=request_id,
+                    reasoning_effort=reasoning_effort,
                 ):
                     if "The local engine is warming its anchors" not in token:
                         full_response += token
@@ -538,7 +540,7 @@ class BicameralNode:
                     max_model_len = 262144
                     probe_model = host_cfg.get(
                         "default_model",
-                        available[0] if available else "TokenAI-zer--Ternary-Bonsai-2-27B-MLX-oQ2-mtp",
+                        available[0] if available else "default",
                     )
                     probe_url = f"{base_url}/v1/chat/completions"
                     probe_payload = {
@@ -745,6 +747,7 @@ class BicameralNode:
         tools=None,
         response_format=None,
         request_id="default",
+        reasoning_effort=None,
     ):
         """Standard interface for LLM calls across the bicameral mind (Async Generator)."""
         # [FEAT-462] Warming Anchor Hold-The-Line Loop
@@ -896,6 +899,9 @@ class BicameralNode:
                     trigger_pager(warn_msg, source="VLLM", severity="WARNING")
                     max_tokens = clamped_max
 
+            is_omlx = engine["type"] == "OMLX"
+            effective_effort = reasoning_effort or ("minimal" if is_omlx else "low")
+            effective_rep_pen = 1.0 if (is_omlx and response_format) else repetition_penalty
             payload = {
                 "model": engine["model"],
                 "messages": [
@@ -904,7 +910,7 @@ class BicameralNode:
                 ],
                 "max_tokens": max_tokens,
                 "temperature": temperature,
-                "repetition_penalty": repetition_penalty,
+                "repetition_penalty": effective_rep_pen,
                 "stream": True,
                 "stream_options": {"include_usage": True},
                 "stop": [
@@ -918,17 +924,20 @@ class BicameralNode:
                     "\n\n**Visible Consensus**:",
                     "Conversation has concluded",
                 ] + (["</thought>", "</think>"] if self.name.lower() == "thought" else []),
-                # [FEAT-680 / BKM-079] Root-level thinking suppression for OpenAI/vLLM/llama-server
+                # [FEAT-680 / BKM-079 / SPR-117.6] Thinking control: oMLX Tess-4.5 uses
+                # reasoning_effort="minimal" per-request; vLLM/llama-server honors enable_thinking=False.
                 "chat_template_kwargs": {"enable_thinking": False},
                 "enable_thinking": False,
                 "think": False,
-                "reasoning_effort": "low",
+                "reasoning_effort": effective_effort,
                 "extra_body": {
-                    "reasoning_effort": "low",
+                    "reasoning_effort": effective_effort,
                     "reasoning": 0,
                     "enable_thinking": False,
                 },
             }
+            if is_omlx and response_format:
+                payload["compress"] = False
             # [BKM-015] Active LoRA: role token override takes priority over static config
             active_lora = self.lora_name
             if role_lora_override is not None:
