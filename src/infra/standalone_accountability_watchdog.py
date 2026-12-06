@@ -668,14 +668,16 @@ def check_morning_round_table(run_live: bool = True):
                     timeout=proc_timeout,
                     env=probe_env,
                 )
-                if res.returncode == 0 and res.stdout.strip():
+                stdout_text = (res.stdout or "").strip()
+                if stdout_text:
                     try:
-                        m = re.search(r'\{[\s\S]*\}', res.stdout)
+                        m = re.search(r'\{[\s\S]*\}', stdout_text)
                         if m:
                             probe_data = json.loads(m.group(0))
                             status = probe_data.get("status", "FAIL")
                             score = float(probe_data.get("critic_score", 0.0))
-                            passed = (status == "PASS") and (score >= 0.70)
+                            quorum_ok = bool(probe_data.get("sovereign_quorum", True))
+                            passed = (res.returncode == 0) and (status == "PASS") and (score >= 0.70) and quorum_ok
                             topic = probe_data.get("topic") or "Examine the Kayak and Montana platform transition and native PECI execution."
                             mo_expectation = load_mo_expectation(topic)
                             if mo_expectation:
@@ -705,16 +707,29 @@ def check_morning_round_table(run_live: bool = True):
                                         "detail": f"LAZY_REFUSAL_DEFECT - Judge score {score:.2f} awarded despite refusal route",
                                         "critic_score": score
                                     }
+                            detail = f"Status: {status}, Critic Score: {score:.2f}, Latency: {probe_data.get('greeting_latency_ms', 0)}ms"
+                            err_note = str(probe_data.get("error") or "").strip()
+                            if not passed:
+                                extras = []
+                                if res.returncode != 0:
+                                    extras.append(f"exit {res.returncode}")
+                                if not quorum_ok:
+                                    extras.append("sovereign_quorum=False")
+                                if err_note:
+                                    extras.append(err_note[:120])
+                                if extras:
+                                    detail = f"{detail} ({'; '.join(extras)})"
+                                logger.warning(f"Probe failed ({res.returncode}): {detail}")
                             return {
                                 "name": "Synthetic Morning Round Table Probe",
                                 "passed": passed,
-                                "detail": f"Status: {status}, Critic Score: {score:.2f}, Latency: {probe_data.get('greeting_latency_ms', 0)}ms",
+                                "detail": detail,
                                 "critic_score": score
                             }
                     except Exception as parse_err:
                         logger.warning(f"Probe JSON parse failed: {parse_err}")
-                else:
-                    err_msg = res.stderr.strip() if res.stderr else "empty output"
+                if res.returncode != 0:
+                    err_msg = (res.stderr or "").strip() or stdout_text or "empty output"
                     logger.warning(f"Probe process returned {res.returncode}: {err_msg[-300:]}")
                     return {
                         "name": "Synthetic Morning Round Table Probe",

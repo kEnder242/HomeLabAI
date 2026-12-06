@@ -300,3 +300,45 @@ def test_ignition_update_status_never_publishes_silicon_unknown(tmp_path):
     assert written["vitals"]["silicon_health"] == "NOMINAL"
 
 
+def test_morning_probe_parses_stdout_json_on_nonzero_exit():
+    """Exit 1 with JSON on stdout and empty stderr surfaces real probe detail, never 'empty output'."""
+    from types import SimpleNamespace
+    from infra import standalone_accountability_watchdog as wd
+
+    payload = json.dumps({
+        "status": "DEGRADED",
+        "critic_score": 0.0,
+        "sovereign_quorum": False,
+        "greeting_latency_ms": 1450,
+        "error": "No sovereign quorum: Deep Thought skipped after empty CHUNK-1",
+    })
+    fake_proc = SimpleNamespace(returncode=1, stdout=payload, stderr="")
+
+    with patch.object(wd.subprocess, "run", return_value=fake_proc), patch.object(
+        wd, "load_mo_expectation", return_value=None
+    ):
+        res = wd.check_morning_round_table(run_live=True)
+
+    assert res["passed"] is False
+    assert "empty output" not in res["detail"]
+    assert "Status: DEGRADED" in res["detail"]
+    assert "sovereign_quorum=False" in res["detail"]
+    assert "Deep Thought skipped" in res["detail"]
+
+
+def test_morning_probe_nonzero_exit_falls_back_to_stdout_when_not_json():
+    """Non-JSON exit 1 with empty stderr falls back to stdout text instead of 'empty output'."""
+    from types import SimpleNamespace
+    from infra import standalone_accountability_watchdog as wd
+
+    fake_proc = SimpleNamespace(returncode=1, stdout="FATAL: WebSocket handshake refused on :8765", stderr="")
+
+    with patch.object(wd.subprocess, "run", return_value=fake_proc):
+        res = wd.check_morning_round_table(run_live=True)
+
+    assert res["passed"] is False
+    assert "WebSocket handshake refused" in res["detail"]
+    assert "empty output" not in res["detail"]
+
+
+
