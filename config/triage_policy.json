@@ -74,7 +74,7 @@
         "OPERATIONAL": {
             "description": "Operational SRE queries – diagnostics, live telemetry, point-of-failure analysis, maintenance procedures.",
             "enabled": true,
-            "default_domain": "exp_tlm",
+            "default_domain": "lab_internal",
             "rag": null,
             "importance": 0.85,
             "importance_floor": 0.75,
@@ -85,9 +85,9 @@
         "FORENSIC": {
             "description": "Forensic log analysis – crash dumps, kernel panics, OOM traces, error post-mortems, syslog forensics.",
             "enabled": true,
-            "default_domain": "forensics",
+            "default_domain": "lab_internal",
             "rag": {
-                "target_domain": "forensics",
+                "target_domain": "lab_internal",
                 "traversal": "TOPIC_FIRST",
                 "allowed_collections": [
                     "behavioral_dna",
@@ -117,9 +117,9 @@
         "TECHNICAL": {
             "description": "Technical deep-dive – silicon telemetry, PCIe AER errors, RAPL power/thermal analysis, VRAM utilization, CUDA driver diagnostics.",
             "enabled": true,
-            "default_domain": "exp_tlm",
+            "default_domain": "lab_internal",
             "rag": {
-                "target_domain": "exp_tlm",
+                "target_domain": "lab_internal",
                 "traversal": "TOPIC_FIRST",
                 "allowed_collections": [
                     "artifact_vault",
@@ -136,9 +136,9 @@
         "SOCRATIC": {
             "description": "Architectural and design dialectics – exploring trade-offs, constraints, and complexity conservation across system layers.",
             "enabled": true,
-            "default_domain": "dna",
+            "default_domain": "standard",
             "rag": {
-                "target_domain": "dna",
+                "target_domain": "standard",
                 "traversal": "TOPIC_FIRST",
                 "allowed_collections": [
                     "philosophy_dna",
@@ -167,9 +167,9 @@
         "ANALYTICAL": {
             "description": "Comparative, trade-off, architectural analysis with high objectivity.",
             "enabled": true,
-            "default_domain": "exp_tlm",
+            "default_domain": "lab_internal",
             "rag": {
-                "target_domain": "exp_tlm",
+                "target_domain": "lab_internal",
                 "traversal": "TOPIC_FIRST",
                 "allowed_collections": [
                     "artifact_vault",

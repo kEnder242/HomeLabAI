@@ -804,7 +804,7 @@ _DOMAIN_INTENT_MAP = {
     "work_history": "Subject matter is Jason's career journey, companies, and roles (2006-present).",
     "acme_lab_history": "Subject matter is historical homelab developments and legacy architectural decisions.",
     "lab_history": "Subject matter is homelab operational history and sprint progressions.",
-    "lab_internal": "Subject matter is internal agent configurations, resident schemas, and prompt internals.",
+    "lab_internal": "Subject matter is the active homelab itself — live hardware telemetry, resident daemons, operational protocols, CLaRa DNA architecture, and system diagnostics.",
     "dream_stream": "Subject matter is background memory consolidation and dream reflections.",
     "feedback": "Subject matter is operational feedback, critique, and behavioral tuning.",
     "social": "Subject matter is interpersonal dialogue and conversational banter.",
@@ -885,7 +885,7 @@ def build_two_mice_stage_prompt(
 
     effective_domain = domain.lower() if domain else ""
     is_telemetry_query = (
-        effective_domain in ("exp_tlm", "infra", "telemetry")
+        effective_domain in ("lab_internal", "exp_tlm", "infra", "telemetry")
         or any(k in effective_query.lower() for k in ("telemetry", "vram", "temperature", "power cap", "thermals", "silicon residency"))
     )
     telemetry_guardrail = (
@@ -2424,7 +2424,7 @@ class CognitiveHub:
                 "Deliver a playful, in-character 1-sentence quip that poses the likely options, "
                 "e.g., 'Are we checking our live GPU vitals right now, or looking back at old test logs?')"
             )
-        elif t_parsed.get("vibe") == "OPERATIONAL" and t_parsed.get("domain") in ("exp_tlm", "telemetry"):
+        elif t_parsed.get("vibe") == "OPERATIONAL" and t_parsed.get("domain") in ("lab_internal", "exp_tlm", "telemetry"):
             # [FEAT-679 / Story 108.33] Live MCP Operational Sensory Tool Hook
             self.current_interest = max(self.current_interest, 0.75)
             live_telemetry_chunk = "[TELEMETRY_UNAVAILABLE: SENSOR_TOOL_UNLINKED]"
@@ -2879,7 +2879,11 @@ class CognitiveHub:
                         "years (2005-2025), and system era markers to ground Brain's archive search.\n"
                         f"{get_career_compass_bedrock()}"
                     )
-                if t_domain in ("exp_tlm", "infra", "telemetry") or t_vibe in ("OPERATIONAL",):
+                if (
+                    t_domain in ("exp_tlm", "infra", "telemetry")
+                    or (t_domain == "lab_internal" and t_vibe in ("OPERATIONAL", "TECHNICAL", "FORENSIC"))
+                    or t_vibe in ("OPERATIONAL",)
+                ):
                     active_hyde_prompt += (
                         "\n[TELEMETRY_INDEXING_DIRECTIVE]: In 'search_terms', extract hardware telemetry signals, "
                         "registers, and silicon vitals."
@@ -3306,17 +3310,9 @@ class CognitiveHub:
                                 "unclear",
                                 "dream_stream",
                                 "work_history",
-                                "exp_tlm",
-                                "exp_bkm",
-                                "exp_for",
                                 "lab_internal",
                                 "feedback",
                                 "standard",
-                                "dna",
-                                "forensics",
-                                "acme_lab_history",
-                                "lab_history",
-                                "unknown",
                             ],
                         },
                         "casual": {"type": "number"},
@@ -3360,9 +3356,9 @@ class CognitiveHub:
             "  - intrigue (0.0-1.0: 0.7+ architectural/systemic exploration, 0.4-0.6 standard tech, 0.0-0.2 routine).\n"
             "  - importance (0.0-1.0: 0.8+ feedback/crashes/critical, 0.4-0.7 standard tech, 0.0-0.3 casual banter).\n"
             "• INFERRED INTENT: Concise 3-6 word action phrase.\n"
-            "• TARGET DOMAINS: Array of collections to search (e.g. ['behavioral_dna'], ['feature_dna'], ['career_ledger'], ['wisdom_dna'], or [] for ZERO DNA / casual talk).\n"
-            "• SUBJECT FOCUS: Classify the core subject matter of the user's message; treat leading bracketed tags as routing metadata rather than the topic.\n"
-            "• VECTOR SIGNAL: When [VECTOR_MATCH] reports a close collection hit (distance < 0.50), treat that collection as strong positive evidence for choosing `domain` and include it in `target_domains`.\n"
+            "• TARGET DOMAINS: Relevant knowledge collections to search, or [] when the turn needs no archive lookup.\n"
+            "• SUBJECT FOCUS: Classify the core subject of the user's message directly; treat any leading metadata tags as transport framing.\n"
+            "• VECTOR SIGNAL: When [VECTOR_MATCH] surfaces a closely aligned archive collection, weigh it as positive evidence for choosing `domain` and `target_domains`.\n"
         )
         if vector_hint:
             triage_mode_context += f"\n{vector_hint}\n"

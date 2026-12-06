@@ -414,15 +414,12 @@ _TRIAGE_SCHEMA: dict[str, Any] = {
                     "type": "string",
                     "enum": [
                         "social",
-                        "exp_tlm",
-                        "exp_bkm",
-                        "exp_for",
-                        "standard",
+                        "unclear",
+                        "dream_stream",
                         "work_history",
                         "lab_internal",
-                        "dream_stream",
                         "feedback",
-                        "unclear",
+                        "standard",
                     ],
                 },
                 "casual": {"type": "number"},
@@ -451,16 +448,13 @@ _TRIAGE_SCHEMA: dict[str, Any] = {
 }
 
 DOMAIN_AXIS_DESCRIPTIONS: dict[str, str] = {
-    "social": "Pure greeting or social pleasantry carrying no lab or technical subject matter.",
-    "unclear": "Underspecified or ambiguous subject matter awaiting clarification.",
-    "dream_stream": "Overnight dream synthesis, recent lab conversations, or standup recaps from operator absence.",
-    "work_history": "Long-term career archive, historical engineering programs, cross-functional workgroup leadership, or dated engineering notes from prior years.",
-    "exp_tlm": "Live hardware telemetry, GPU thermals, power caps, memory utilization, and active performance benchmarks.",
-    "exp_bkm": "Lab best-known methods, operational protocols, architectural standards, and CLaRa DNA guidelines.",
-    "exp_for": "Crash dumps, error traces, kernel panics, timeouts, and failure post-mortems.",
-    "lab_internal": "Active homelab topology, resident daemons, orchestration runtime state, and repository architecture.",
-    "feedback": "Direct behavioral coaching, supervisory critique, or persona/pipeline tuning guidance.",
-    "standard": "General engineering or cross-cutting subject matter spanning multiple knowledge stores.",
+    "social": "Warm greetings, lighthearted banter, or casual social exchange.",
+    "unclear": "Brief, open-ended, or underspecified remarks inviting clarification.",
+    "dream_stream": "Overnight dream synthesis, recent lab discussions, or standup recaps from time away.",
+    "work_history": "Career history, past engineering programs, leadership milestones, and dated professional archives.",
+    "lab_internal": "The active homelab itself — live hardware telemetry, resident daemons, operational protocols, CLaRa DNA architecture, and system diagnostics or failures.",
+    "feedback": "Direct coaching, supervisory guidance, or behavioral tuning for how the lab communicates and operates.",
+    "standard": "General engineering, conceptual exploration, or cross-cutting topics spanning multiple knowledge domains.",
 }
 
 
@@ -531,7 +525,7 @@ class TriageEngine:
             + "\n"
             "Translate user primer into orthogonal coordinates — `vibe` (conversational stance/mode) and `domain` (subject matter/knowledge substrate) — plus `addressed_to`, `is_continuation`, and continuous scalars (`casual`, `intrigue`, `importance`) purely via semantic understanding.\n"
             "• Orthogonality Invariant (`VIBE-020`): Select `vibe` and `domain` independently; any stance can pair with any topic.\n"
-            "• Temporal Precedence Invariant: Explicit past years (2005-2025) and prior silicon platforms resolve `domain` to 'work_history'; live 2026 host/GPU sensor metrics resolve `domain` to 'exp_tlm'.\n\n"
+            "• Temporal Precedence Invariant: Explicit past years (2005-2025) and prior silicon platforms resolve `domain` to 'work_history'; live 2026 host/GPU sensor metrics and active lab state resolve `domain` to 'lab_internal'.\n\n"
             "Axis 1 — `vibe` (Conversational Mode / Stance):\n"
             "  * CASUAL: Pure greeting, light banter, or informal conversational stance.\n"
             "  * UNCLEAR: Vague command or underspecified fragment awaiting a concrete subject.\n"

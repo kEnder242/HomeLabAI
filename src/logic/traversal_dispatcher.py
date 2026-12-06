@@ -486,7 +486,10 @@ def resolve_collection_scope(
         elif domain_lower in ("forensics", "exp_for"):
             if "artifact_vault" not in base_collections:
                 base_collections.append("artifact_vault")
-        elif domain_lower in ("lab_history", "career"):
+        elif domain_lower == "lab_internal":
+            if "behavioral_dna" not in base_collections:
+                base_collections.append("behavioral_dna")
+        elif domain_lower in ("work_history", "lab_history", "career"):
             if "career_ledger" not in base_collections:
                 base_collections.append("career_ledger")
 
