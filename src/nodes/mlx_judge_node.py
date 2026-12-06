@@ -16,7 +16,7 @@ from nodes.loader import BicameralNode
 logging.basicConfig(level=logging.INFO, format="[MLX_JUDGE] %(message)s")
 
 MLX_DEFAULT_HOST = os.getenv("MLX_HOST", "http://192.168.1.46:8002")  # [FEAT-685 / LAB-125] Headroom proxy
-MLX_MODEL = os.getenv("MLX_MODEL", "TokenAI-zer--Ternary-Bonsai-2-27B-MLX-oQ2-mtp")
+MLX_MODEL = os.getenv("MLX_MODEL", "default")
 MLX_TIMEOUT_SEC = int(os.getenv("MLX_TIMEOUT_SEC", "45"))
 
 MLX_SYSTEM_PROMPT = (
@@ -79,7 +79,7 @@ class MLXAsyncJudge:
         {
             "name": "M5_AIR",
             "url": "http://192.168.1.46:8002",
-            "model": "TokenAI-zer--Ternary-Bonsai-2-27B-MLX-oQ2-mtp",
+            "model": "default",
             "node_id": "NODE_3_M5_AIR_MLX",
         },
         {
@@ -179,11 +179,11 @@ class MLXAsyncJudge:
                         f"{vibe_guidance}\n"
                         "Emit strictly valid JSON matching this schema:\n"
                         "{\n"
+                        '  "score": 0.0 to 1.0 — floating point score reflecting overall coherence and truthfulness,\n'
+                        '  "retort": "string — concise verdict",\n'
                         '  "prime_prompt_critique": "string — assessment of responsiveness and direct answers without parroting",\n'
                         '  "epistemic_critique": "string — factual fidelity against RAW_KEEP_CHUNKS/REFERENCES and evidence limits",\n'
-                        '  "factual_drift_detected": false,\n'
-                        '  "score": 0.0 to 1.0 — floating point score reflecting overall coherence and truthfulness,\n'
-                        '  "retort": "string — concise verdict"\n'
+                        '  "factual_drift_detected": false\n'
                         "}"
                     ),
                 },
@@ -193,7 +193,7 @@ class MLXAsyncJudge:
                 },
             ],
             "response_format": {"type": "json_object"},
-            "max_tokens": 512,
+            "max_tokens": 1536,
             "temperature": 0.1,
         }
 

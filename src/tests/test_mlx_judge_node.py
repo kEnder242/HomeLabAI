@@ -10,7 +10,7 @@ import pytest
 sys.path.append(
     os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 )
-from nodes.mlx_judge_node import judge_driver
+from nodes.mlx_judge_node import judge_driver, MLXAsyncJudge
 
 
 @pytest.mark.asyncio
@@ -114,6 +114,40 @@ async def test_mlx_judge_refusal_and_critique_parsing(monkeypatch):
     assert res_valid["score"] == 0.9  # 4.5 / 5.0
     assert res_valid["score_source"] == "ONLINE_LLM_JUDGE"
     assert "Factually accurate" in res_valid["critique"]
+
+
+@pytest.mark.asyncio
+async def test_mlx_judge_default_model_and_reasoning_budget(monkeypatch):
+    """[FEAT-439 / BKM-024] M5 judge targets `default` model with reasoning-budget max_tokens >= 1536."""
+    from unittest.mock import AsyncMock, MagicMock
+    import aiohttp
+
+    captured = {}
+
+    def _fake_post(url, *args, **kwargs):
+        captured["model"] = kwargs.get("json", {}).get("model")
+        captured["max_tokens"] = kwargs.get("json", {}).get("max_tokens")
+        fake_resp = MagicMock()
+        fake_resp.status = 200
+        fake_resp.json = AsyncMock(return_value={
+            "choices": [{"message": {"content": '{"score": 1.0, "retort": "ok", "prime_prompt_critique": "x", "epistemic_critique": "y", "factual_drift_detected": false}'}}]
+        })
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=fake_resp)
+        ctx.__aexit__ = AsyncMock(return_value=None)
+        return ctx
+
+    fake_session = MagicMock()
+    fake_session.__aenter__ = AsyncMock(return_value=fake_session)
+    fake_session.__aexit__ = AsyncMock(return_value=None)
+    fake_session.post = MagicMock(side_effect=_fake_post)
+
+    monkeypatch.setattr(aiohttp, "ClientSession", lambda *a, **k: fake_session)
+
+    assert MLXAsyncJudge.DEFAULT_CANDIDATES[0]["model"] == "default"
+    await judge_driver.evaluate_256k_context("trace", "context")
+    assert captured["model"] == "default"
+    assert captured["max_tokens"] >= 1536
 
 
 if __name__ == "__main__":
