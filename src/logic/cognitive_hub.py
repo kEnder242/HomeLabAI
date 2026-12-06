@@ -27,6 +27,7 @@ from logic.speculative_triage import (
 )
 from logic.triage_engine import (
     SpeakerRegistry,
+    build_domain_axis_block,
     classify_vibe_and_domain,
     extract_latest_user_query,
     is_control_plane_feedback,
@@ -3306,10 +3307,12 @@ class CognitiveHub:
                             "enum": [
                                 "TECHNICAL",
                                 "CASUAL",
+                                "UNCLEAR",
                                 "HISTORICAL",
                                 "ANALYTICAL",
                                 "OPERATIONAL",
                                 "FORENSIC",
+                                "SOCRATIC",
                                 "META",
                                 "WYWO",
                                 "SUPERVISORY",
@@ -3318,16 +3321,20 @@ class CognitiveHub:
                         "domain": {
                             "type": "string",
                             "enum": [
+                                "social",
+                                "unclear",
+                                "dream_stream",
+                                "work_history",
                                 "exp_tlm",
+                                "exp_bkm",
+                                "exp_for",
+                                "lab_internal",
+                                "feedback",
+                                "standard",
                                 "dna",
                                 "forensics",
-                                "work_history",
                                 "acme_lab_history",
                                 "lab_history",
-                                "lab_internal",
-                                "dream_stream",
-                                "feedback",
-                                "social",
                                 "unknown",
                             ],
                         },
@@ -3337,7 +3344,7 @@ class CognitiveHub:
                         "target_domains": {
                             "type": "array",
                             "items": {"type": "string"},
-                            "description": "Target DNA domains/collections to search",
+                            "description": "List of relevant archive/DNA collection names to search, or [] when no store lookup is needed.",
                         },
                     },
                     "required": [
@@ -3348,6 +3355,7 @@ class CognitiveHub:
                         "casual",
                         "intrigue",
                         "importance",
+                        "target_domains",
                     ],
                 },
             },
@@ -3364,13 +3372,16 @@ class CognitiveHub:
             '  - "SYSTEM": User addresses meta/supervisor engine.\n'
             "• ORTHOGONAL AXES (`VIBE-020` — select `vibe` and `domain` independently):\n"
             "  - `vibe` (Conversational Mode / Stance): CASUAL (informal/social), UNCLEAR (fragment awaiting subject), WYWO (Jason returns or checks in inviting the mice to share recent conversations, overnight dream activity, standup updates, discoveries, or wellbeing), HISTORICAL (retrospective career inquiry), OPERATIONAL (live right-now status check), FORENSIC (crash/root-cause investigation), META (fourth-wall lab reflection), SUPERVISORY (direct lab coaching), TECHNICAL (mechanistic deep-dive), SOCRATIC (design-philosophy trade-offs).\n"
-            "  - `domain` (Subject Matter / Knowledge Substrate): social, unclear, dream_stream, work_history, exp_tlm, exp_bkm, exp_for, lab_internal, feedback, standard.\n"
+            "  - `domain` (Subject Matter / Knowledge Substrate):\n"
+            f"{build_domain_axis_block('    - ')}\n"
             "• SCALAR RUBRIC:\n"
             "  - casual (0.0-1.0: 0.8+ greeting/banter, 0.4-0.7 conversational/meta, 0.0-0.3 direct technical/command).\n"
             "  - intrigue (0.0-1.0: 0.7+ architectural/systemic exploration, 0.4-0.6 standard tech, 0.0-0.2 routine).\n"
             "  - importance (0.0-1.0: 0.8+ feedback/crashes/critical, 0.4-0.7 standard tech, 0.0-0.3 casual banter).\n"
             "• INFERRED INTENT: Concise 3-6 word action phrase.\n"
             "• TARGET DOMAINS: Array of collections to search (e.g. ['behavioral_dna'], ['feature_dna'], ['career_ledger'], ['wisdom_dna'], or [] for ZERO DNA / casual talk).\n"
+            "• SUBJECT FOCUS: Classify the core subject matter of the user's message; treat leading bracketed tags as routing metadata rather than the topic.\n"
+            "• VECTOR SIGNAL: When [VECTOR_MATCH] reports a close collection hit (distance < 0.50), treat that collection as strong positive evidence for choosing `domain` and include it in `target_domains`.\n"
         )
         if vector_hint:
             triage_mode_context += f"\n{vector_hint}\n"

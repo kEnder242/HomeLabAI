@@ -428,6 +428,10 @@ _TRIAGE_SCHEMA: dict[str, Any] = {
                 "casual": {"type": "number"},
                 "intrigue": {"type": "number"},
                 "importance": {"type": "number"},
+                "target_domains": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                },
                 "hyde_vector_text": {"type": "string"},
                 "situation": {"type": "string"},
                 "hints": {"type": "string"},
@@ -445,6 +449,24 @@ _TRIAGE_SCHEMA: dict[str, Any] = {
         },
     },
 }
+
+DOMAIN_AXIS_DESCRIPTIONS: dict[str, str] = {
+    "social": "Pure greeting or social pleasantry carrying no lab or technical subject matter.",
+    "unclear": "Underspecified or ambiguous subject matter awaiting clarification.",
+    "dream_stream": "Overnight dream synthesis, recent lab conversations, or standup recaps from operator absence.",
+    "work_history": "Long-term career archive, historical engineering programs, cross-functional workgroup leadership, or dated engineering notes from prior years.",
+    "exp_tlm": "Live hardware telemetry, GPU thermals, power caps, memory utilization, and active performance benchmarks.",
+    "exp_bkm": "Lab best-known methods, operational protocols, architectural standards, and CLaRa DNA guidelines.",
+    "exp_for": "Crash dumps, error traces, kernel panics, timeouts, and failure post-mortems.",
+    "lab_internal": "Active homelab topology, resident daemons, orchestration runtime state, and repository architecture.",
+    "feedback": "Direct behavioral coaching, supervisory critique, or persona/pipeline tuning guidance.",
+    "standard": "General engineering or cross-cutting subject matter spanning multiple knowledge stores.",
+}
+
+
+def build_domain_axis_block(indent: str = "  * ") -> str:
+    return "\n".join(f"{indent}{k}: {v}" for k, v in DOMAIN_AXIS_DESCRIPTIONS.items())
+
 
 _BRAIN_PERSONA_SPEC: str = (
     "[PERSONA]: You are Deep Thought - the Brain's pre-conscious analytical stream. "
@@ -521,16 +543,7 @@ class TriageEngine:
             "  * TECHNICAL: Mechanistic how-it-works analysis or benchmark comparison on silicon internals, protocols, algorithms, or code.\n"
             "  * SOCRATIC: Conceptual design-philosophy inquiry weighing architectural trade-offs and first principles.\n\n"
             "Axis 2 — `domain` (Subject Matter / Knowledge Substrate):\n"
-            "  * social: Pure greeting or social pleasantry carrying zero lab topic.\n"
-            "  * unclear: Underspecified topic awaiting clarification.\n"
-            "  * dream_stream: Overnight dream synthesis, recent lab conversations, or standup recaps from Jason's absence.\n"
-            "  * work_history: 18-year career archive, prior silicon platforms, or dated 2005-2025 engineering notes.\n"
-            "  * exp_tlm: Live hardware telemetry, GPU thermals, power caps, VRAM, and performance benchmarks.\n"
-            "  * exp_bkm: Lab best-known methods, protocols, design standards, and CLaRa DNA guidelines.\n"
-            "  * exp_for: Crash dumps, error traces, kernel panics, and failure post-mortems.\n"
-            "  * lab_internal: Homelab topology, resident daemons, orchestration runtime, and repo architecture.\n"
-            "  * feedback: Direct behavioral coaching, critique, or tuning guidance for the mice.\n"
-            "  * standard: General engineering or cross-cutting topic spanning multiple stores.\n\n"
+            f"{build_domain_axis_block('  * ')}\n\n"
             "ADDRESSED_TO Rules (Explicit Entity Naming Only):\n"
             "  * 'NONE': Default when user does NOT explicitly name a character.\n"
             "  * 'PINKY': User explicitly addresses Pinky by name.\n"
