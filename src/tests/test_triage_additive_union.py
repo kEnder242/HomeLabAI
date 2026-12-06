@@ -70,7 +70,7 @@ def test_infrastructure_json_is_valid_and_contains_union_block():
     with open(INFRA_PATH) as f:
         data = json.load(f)
     block = data["triage_additive_union"]
-    assert block["enabled"] is False
+    assert block["enabled"] is True
     assert block["grace_window_ms"] == 600
     # preferred_triage_engine stays immediately before the new block
     keys = list(data.keys())
@@ -80,7 +80,7 @@ def test_infrastructure_json_is_valid_and_contains_union_block():
 
 def test_load_triage_union_config_defaults():
     cfg = _load_triage_union_config()
-    assert cfg == {"enabled": False, "grace_window_ms": 600}
+    assert cfg == {"enabled": True, "grace_window_ms": 600}
 
 
 # --------------------------------------------------------------------------- #

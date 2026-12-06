@@ -182,9 +182,13 @@ def test_dual_check_gate_patient_runway(monkeypatch):
     )
 
     async def _test():
-        # Deep Thought takes 0.3s (simulating warm generation); head-start is 2.0s (t_warmed=1.0)
+        # Deep Thought takes 1.5s (simulating warm generation); legacy head-start runway is 2.0s (t_warmed=1.0)
         relay = SpeculativeTriageRelay(
-            mock_broadcast, mock_kender_slow, mock_vllm_medium, t_warmed=1.0
+            mock_broadcast,
+            mock_kender_slow,
+            mock_vllm_medium,
+            t_warmed=1.0,
+            triage_union_enabled=False,
         )
         result, winner = await relay.relay("test", {}, {}, "req7")
 
