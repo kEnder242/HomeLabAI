@@ -9,6 +9,7 @@ import http.server
 import json
 import logging
 import os
+import re
 import statistics
 import sys
 import threading
@@ -24,10 +25,16 @@ logger = logging.getLogger("BENCH_EXPORTER")
 PORT = 8011
 REGISTRY = CollectorRegistry()
 
-# 1. Round Table Stage Durations (used by panel 5)
+# 1. Round Table Stage Durations & Cumulative Checkpoints (used by panel 5)
 STAGE_DURATIONS = Gauge(
     "moe_stage_duration_seconds",
     "Deliberation & Round Table Stage Durations",
+    ["stage"],
+    registry=REGISTRY,
+)
+STAGE_CHECKPOINTS = Gauge(
+    "moe_stage_checkpoint_seconds",
+    "Cumulative Round Table elapsed checkpoint time (t1 -> t5) in seconds",
     ["stage"],
     registry=REGISTRY,
 )
@@ -40,7 +47,7 @@ ROUTER_LATENCY = Gauge(
     registry=REGISTRY,
 )
 
-# 3. Model TTFT & ITL & Throughput (used by panel 7)
+# 3. Model TTFT & ITL & Throughput (used by panels 7 & 10)
 MODEL_TTFT = Gauge(
     "moe_model_ttft_seconds",
     "Time to first token in seconds",
@@ -56,7 +63,7 @@ MODEL_ITL = Gauge(
 MODEL_THROUGHPUT = Gauge(
     "moe_model_throughput_tok_s",
     "Model generation throughput in tokens per second",
-    ["node"],
+    ["node", "era"],
     registry=REGISTRY,
 )
 ROUND_TABLE_TURN = Gauge(
@@ -85,6 +92,21 @@ MODEL_DECODE_TRENDLINE = Gauge(
     registry=REGISTRY,
 )
 
+# 5. Per-Sprint Delegation Token Totals (used by panel 9 categorical stacked bar chart)
+SWARM_SPRINT_TOKENS = Gauge(
+    "moe_swarm_sprint_tokens_total",
+    "Total tokens generated per sprint partitioned by swarm tier",
+    ["sprint", "tier"],
+    registry=REGISTRY,
+)
+
+# Event-gauge TTL (seconds): clears transient per-turn gauges after 90s idle so 15s scrapes
+# never draw endless flat horizontal trails across Grafana time-series panels.
+EVENT_GAUGE_TTL_S = 90.0
+_LAST_RT_PUSH_TS = 0.0
+_LAST_USAGE_PUSH_TS = 0.0
+_STATE_LOCK = threading.Lock()
+
 SEAT_MAP = {
     "Windows 4090RTX": "Kender 4090",
     "Hybrid GPU (2080 Ti + Arc B580)": "Hybrid GPU (2080 Ti + Arc B580)",
@@ -97,6 +119,69 @@ ERA_CUTOFFS = {
     "Hybrid GPU (2080 Ti + Arc B580)": 1793923200.0,  # 2026-11-06 00:00 UTC (MoE era)
 }
 USAGE_STREAM_PATH = "/home/jallred/Dev_Lab/Portfolio_Dev/field_notes/data/live_usage_stream.jsonl"
+DELEGATION_RUNS_PATH = "/home/jallred/Dev_Lab/Portfolio_Dev/field_notes/data/delegation_runs.json"
+
+
+def _classify_delegation_tier(r: dict[str, Any]) -> str | None:
+    mode = str(r.get("mode", "")).lower()
+    tier = str(r.get("tier", "")).upper()
+    if mode == "local" or "LOCAL" in tier:
+        return "Local Silicon"
+    if mode == "agy" or "AGY" in tier or "PRIMARY" in tier:
+        return "Primary AGY"
+    if mode in ("cloud", "oracle") or "CLOUD" in tier or "ORACLE" in tier or "HYBRID" in tier:
+        return "Cloud & Oracle"
+    return None
+
+
+def refresh_sprint_delegation_totals(delg_path: str = DELEGATION_RUNS_PATH) -> None:
+    if not os.path.exists(delg_path):
+        return
+    try:
+        with open(delg_path, "r") as f:
+            data = json.load(f)
+        runs = data.get("runs", []) if isinstance(data, dict) else []
+        agg: dict[str, dict[str, float]] = defaultdict(
+            lambda: {"Local Silicon": 0.0, "Primary AGY": 0.0, "Cloud & Oracle": 0.0}
+        )
+        for r in runs:
+            raw_s = str(r.get("sprint") or "").strip()
+            clean_s = re.sub(r"^(?:SPR_)?_+", "", raw_s, flags=re.IGNORECASE).strip()
+            if not clean_s or clean_s in ("0", "000"):
+                continue
+            tier_name = _classify_delegation_tier(r)
+            if not tier_name:
+                continue
+            tok = float((r.get("tokens") or {}).get("total") or 0.0)
+            if tok <= 0:
+                continue
+            # Zero-pad integer sprints (e.g. 78 -> "078", 116 -> "116") for exact numeric sort in Grafana barchart
+            sprint_key = f"{int(clean_s):03d}" if clean_s.isdigit() else clean_s
+            agg[sprint_key][tier_name] += tok
+
+        SWARM_SPRINT_TOKENS.clear()
+        for sprint_key, tiers in sorted(agg.items()):
+            if sum(tiers.values()) <= 0:
+                continue
+            for tier_name, total_tok in tiers.items():
+                SWARM_SPRINT_TOKENS.labels(sprint=sprint_key, tier=tier_name).set(round(total_tok, 0))
+    except Exception as exc:
+        logger.warning(f"[EXPORTER] Failed to refresh sprint delegation totals: {exc}")
+
+
+def expire_stale_event_gauges() -> None:
+    now = time.time()
+    with _STATE_LOCK:
+        if _LAST_RT_PUSH_TS > 0 and (now - _LAST_RT_PUSH_TS) > EVENT_GAUGE_TTL_S:
+            STAGE_DURATIONS.clear()
+            STAGE_CHECKPOINTS.clear()
+            ROUTER_LATENCY.clear()
+        if _LAST_USAGE_PUSH_TS > 0 and (now - _LAST_USAGE_PUSH_TS) > EVENT_GAUGE_TTL_S:
+            MODEL_THROUGHPUT.clear()
+            MODEL_ITL.clear()
+            MODEL_TTFT.clear()
+            MODEL_DECODE_TOKENS.clear()
+            MODEL_DECODE_DURATION.clear()
 
 
 def normalize_node_and_era(raw_seat: str, ts: float) -> tuple[str, str]:
@@ -141,7 +226,9 @@ def refresh_theil_sen_trendlines(usage_path: str = USAGE_STREAM_PATH) -> None:
 
 
 def update_from_round_table_entry(entry: dict[str, Any]):
+    global _LAST_RT_PUSH_TS
     deltas = entry.get("deltas_elapsed_s") or entry.get("deltas") or {}
+    checkpoints = entry.get("checkpoints_elapsed_s") or entry.get("cumulative") or {}
     triage = float(deltas.get("triage", 0.0))
     pinky_stance = float(deltas.get("pinky_stance", 0.0))
     brain_arch = float(deltas.get("brain_arch", 0.0))
@@ -149,22 +236,38 @@ def update_from_round_table_entry(entry: dict[str, Any]):
     pinky_judgment = float(deltas.get("pinky_judgment", 0.0))
     total = float(entry.get("total_elapsed_s", 0.0))
 
-    STAGE_DURATIONS.labels(stage="triage").set(triage)
-    STAGE_DURATIONS.labels(stage="pinky_stance").set(pinky_stance)
-    STAGE_DURATIONS.labels(stage="brain_arch").set(brain_arch)
-    STAGE_DURATIONS.labels(stage="oracle").set(oracle)
-    STAGE_DURATIONS.labels(stage="pinky_judgment").set(pinky_judgment)
-    STAGE_DURATIONS.labels(stage="total_pipeline").set(total)
+    # Cumulative checkpoints (t1 -> t5), falling back to cumulative sum of deltas
+    cp_triage = float(checkpoints.get("triage", triage))
+    cp_stance = float(checkpoints.get("pinky_stance", cp_triage + pinky_stance))
+    cp_brain = float(checkpoints.get("brain_arch", cp_stance + brain_arch))
+    cp_oracle = float(checkpoints.get("oracle", cp_brain + oracle))
+    cp_judgment = float(checkpoints.get("pinky_judgment", total or (cp_oracle + pinky_judgment)))
 
-    ROUTER_LATENCY.labels(start_type="warm").set(triage)
-    if "turn" in entry:
-        ROUND_TABLE_TURN.set(float(entry["turn"]))
+    with _STATE_LOCK:
+        _LAST_RT_PUSH_TS = time.time()
+        STAGE_DURATIONS.labels(stage="triage").set(triage)
+        STAGE_DURATIONS.labels(stage="pinky_stance").set(pinky_stance)
+        STAGE_DURATIONS.labels(stage="brain_arch").set(brain_arch)
+        STAGE_DURATIONS.labels(stage="oracle").set(oracle)
+        STAGE_DURATIONS.labels(stage="pinky_judgment").set(pinky_judgment)
+        STAGE_DURATIONS.labels(stage="total_pipeline").set(total)
+
+        STAGE_CHECKPOINTS.labels(stage="triage").set(cp_triage)
+        STAGE_CHECKPOINTS.labels(stage="pinky_stance").set(cp_stance)
+        STAGE_CHECKPOINTS.labels(stage="brain_arch").set(cp_brain)
+        STAGE_CHECKPOINTS.labels(stage="oracle").set(cp_oracle)
+        STAGE_CHECKPOINTS.labels(stage="pinky_judgment").set(cp_judgment)
+
+        ROUTER_LATENCY.labels(start_type="warm").set(triage)
+        if "turn" in entry:
+            ROUND_TABLE_TURN.set(float(entry["turn"]))
     logger.info(
         f"[PROMETHEUS PUSH] Round Table Turn {entry.get('turn')} ingested. Total: {total}s"
     )
 
 
 def update_from_usage_stream_entry(entry: dict[str, Any]):
+    global _LAST_USAGE_PUSH_TS
     raw_seat = entry.get("seat") or entry.get("node") or "Hybrid GPU (2080 Ti + Arc B580)"
     ts = float(entry.get("timestamp") or time.time())
     node, era = normalize_node_and_era(raw_seat, ts)
@@ -179,15 +282,18 @@ def update_from_usage_stream_entry(entry: dict[str, Any]):
     dec_dur = float(dec_dur or 0.0)
     toks = float(entry.get("tokens_generated", 0))
 
-    if tp and float(tp) > 0:
-        tp_float = float(tp)
-        MODEL_THROUGHPUT.labels(node=node).set(tp_float)
-        MODEL_ITL.labels(node=node).set(1.0 / tp_float)
-    if ttft_s is not None and float(ttft_s) > 0:
-        MODEL_TTFT.labels(node=node).set(float(ttft_s))
+    with _STATE_LOCK:
+        _LAST_USAGE_PUSH_TS = time.time()
+        if tp and float(tp) > 0:
+            tp_float = float(tp)
+            MODEL_THROUGHPUT.labels(node=node, era=era).set(tp_float)
+            MODEL_ITL.labels(node=node).set(1.0 / tp_float)
+        if ttft_s is not None and float(ttft_s) > 0:
+            MODEL_TTFT.labels(node=node).set(float(ttft_s))
+        if toks > 5.0 and dec_dur >= 1.0:
+            MODEL_DECODE_TOKENS.labels(node=node, era=era).set(toks)
+            MODEL_DECODE_DURATION.labels(node=node, era=era).set(dec_dur)
     if toks > 5.0 and dec_dur >= 1.0:
-        MODEL_DECODE_TOKENS.labels(node=node, era=era).set(toks)
-        MODEL_DECODE_DURATION.labels(node=node, era=era).set(dec_dur)
         refresh_theil_sen_trendlines()
     logger.info(
         f"[PROMETHEUS PUSH] Usage stream entry ingested for {node} ({era}): {toks} tok / {dec_dur:.2f}s"
@@ -201,6 +307,8 @@ class ExporterHandler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path in ("/metrics", "/"):
+            expire_stale_event_gauges()
+            refresh_sprint_delegation_totals()
             data = generate_latest(REGISTRY)
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
@@ -247,6 +355,7 @@ class ExporterHandler(http.server.BaseHTTPRequestHandler):
 
 def run_server(port: int = PORT):
     refresh_theil_sen_trendlines()
+    refresh_sprint_delegation_totals()
     server = http.server.ThreadingHTTPServer(("127.0.0.1", port), ExporterHandler)
     logger.info(
         f"[EXPORTER] Benchmark Prometheus Exporter listening on http://127.0.0.1:{port}/metrics"

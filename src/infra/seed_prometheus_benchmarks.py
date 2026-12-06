@@ -12,6 +12,7 @@ and verifies query coverage across all historical spans (Sep - Nov 2026).
 import datetime
 import json
 import os
+import re
 import statistics
 import subprocess
 import sys
@@ -57,6 +58,28 @@ def generate_openmetrics_text() -> str:
             else:
                 val = float(deltas.get(stage, 0.0))
             lines.append(f'moe_stage_duration_seconds{{stage="{stage}"}} {val:.4f} {ts:.3f}')
+
+    # Cumulative Round Table Checkpoints (t1 -> t5, Option 2A parity with Canvas)
+    lines.append("# TYPE moe_stage_checkpoint_seconds gauge")
+    lines.append("# HELP moe_stage_checkpoint_seconds Cumulative Round Table elapsed checkpoint time (t1 -> t5) in seconds")
+    cp_stages = ["triage", "pinky_stance", "brain_arch", "oracle", "pinky_judgment"]
+    for stage in cp_stages:
+        last_ts = None
+        for entry in rt_data:
+            ts = float(entry.get("timestamp", 0))
+            if ts <= 0:
+                continue
+            if last_ts is not None and ts <= last_ts:
+                ts = last_ts + 0.001
+            last_ts = ts
+            checkpoints = entry.get("checkpoints_elapsed_s") or entry.get("cumulative") or {}
+            if stage in checkpoints and checkpoints[stage] is not None:
+                val = float(checkpoints[stage])
+            else:
+                deltas = entry.get("deltas_elapsed_s") or entry.get("deltas") or {}
+                idx = cp_stages.index(stage)
+                val = sum(float(deltas.get(s, 0.0)) for s in cp_stages[: idx + 1])
+            lines.append(f'moe_stage_checkpoint_seconds{{stage="{stage}"}} {val:.4f} {ts:.3f}')
 
     lines.append("# TYPE moe_router_latency_seconds gauge")
     lines.append("# HELP moe_router_latency_seconds Intent routing and triage latency in seconds")
@@ -118,20 +141,33 @@ def generate_openmetrics_text() -> str:
     for seat in entries_by_seat:
         entries_by_seat[seat].sort(key=lambda x: x[0])
 
-    # Model Throughput (tok/s)
+    ERA_CUTOFFS = {
+        "M5 Air": 1796457600.0,  # 2026-12-05 00:00 PST (Tess-4.5-26B-A3B-oQ3e cutover)
+        "Hybrid GPU (2080 Ti + Arc B580)": 1793923200.0,  # 2026-11-06 00:00 UTC (MoE era)
+    }
+
+    def classify_era(seat_name: str, timestamp: float) -> str:
+        cutoff = ERA_CUTOFFS.get(seat_name)
+        return "current" if (cutoff is None or timestamp >= cutoff) else "legacy"
+
+    # Model Throughput (tok/s) with Option 1A era labels
     lines.append("# TYPE moe_model_throughput_tok_s gauge")
     lines.append("# HELP moe_model_throughput_tok_s Model generation throughput in tokens per second")
     for seat, records in entries_by_seat.items():
         esc_seat = escape_label(seat)
-        last_ts = None
+        last_ts_by_era = {}
         for ts, entry in records:
             tp = entry.get("throughput_tok_s") or entry.get("decode_tok_s")
-            if tp is not None and float(tp) > 0 and float(tp) <= 120.0:
-                if last_ts is not None and ts <= last_ts:
-                    ts = last_ts + 0.001
-                last_ts = ts
+            dur = entry.get("decode_duration_s")
+            if dur is None:
+                dur = float(entry.get("duration_seconds", 0.0)) - float(entry.get("ttft_s", 0.0))
+            if tp is not None and float(tp) > 0 and float(tp) <= 120.0 and float(dur or 0.0) >= 1.0:
+                era = classify_era(seat, ts)
+                prev_ts = last_ts_by_era.get(era)
+                adj_ts = (prev_ts + 0.001) if (prev_ts is not None and ts <= prev_ts) else ts
+                last_ts_by_era[era] = adj_ts
                 val = float(tp)
-                lines.append(f'moe_model_throughput_tok_s{{node="{esc_seat}"}} {val:.2f} {ts:.3f}')
+                lines.append(f'moe_model_throughput_tok_s{{node="{esc_seat}",era="{era}"}} {val:.2f} {adj_ts:.3f}')
 
     # Model ITL (Inter-Token Latency in s)
     lines.append("# TYPE moe_model_itl_seconds gauge")
@@ -166,15 +202,6 @@ def generate_openmetrics_text() -> str:
                 lines.append(f'moe_model_ttft_seconds{{node="{esc_seat}"}} {val:.4f} {ts:.3f}')
 
     # Synchronized Decode Tokens + Decode Duration with explicit Option 1A era labels
-    ERA_CUTOFFS = {
-        "M5 Air": 1796457600.0,  # 2026-12-05 00:00 PST (Tess-4.5-26B-A3B-oQ3e cutover)
-        "Hybrid GPU (2080 Ti + Arc B580)": 1793923200.0,  # 2026-11-06 00:00 UTC (MoE era)
-    }
-
-    def classify_era(seat_name: str, timestamp: float) -> str:
-        cutoff = ERA_CUTOFFS.get(seat_name)
-        return "current" if (cutoff is None or timestamp >= cutoff) else "legacy"
-
     synced_pairs = defaultdict(list)  # (seat, era) -> [(ts, toks, dur)]
     for seat, records in entries_by_seat.items():
         last_ts_by_era = {}
@@ -276,6 +303,41 @@ def generate_openmetrics_text() -> str:
                         ts = last_ts + 0.001
                     last_ts = ts
                     lines.append(f'moe_swarm_tokens_total{{tier="{esc_tier}"}} {tok_val:.0f} {ts:.3f}')
+
+            # Pre-aggregated Per-Sprint Summed Tokens (Option 4A Stacked Categorical Bars)
+            sprint_agg = defaultdict(
+                lambda: {"Local Silicon": 0.0, "Primary AGY": 0.0, "Cloud & Oracle": 0.0}
+            )
+            latest_delg_ts = 0.0
+            for r in runs:
+                raw_s = str(r.get("sprint") or "").strip()
+                clean_s = re.sub(r"^(?:SPR_)?_+", "", raw_s, flags=re.IGNORECASE).strip()
+                if not clean_s or clean_s in ("0", "000"):
+                    continue
+                tok_total = float((r.get("tokens") or {}).get("total") or 0.0)
+                if tok_total <= 0:
+                    continue
+                sprint_key = f"{int(clean_s):03d}" if clean_s.isdigit() else clean_s
+                sprint_agg[sprint_key][classify_tier(r)] += tok_total
+                ts_str = r.get("timestamp")
+                if ts_str:
+                    try:
+                        latest_delg_ts = max(latest_delg_ts, datetime.datetime.fromisoformat(ts_str).timestamp())
+                    except Exception:
+                        pass
+
+            if sprint_agg and latest_delg_ts > 0:
+                lines.append("# TYPE moe_swarm_sprint_tokens_total gauge")
+                lines.append("# HELP moe_swarm_sprint_tokens_total Total tokens generated per sprint partitioned by swarm tier")
+                for sprint_key, tiers in sorted(sprint_agg.items()):
+                    if sum(tiers.values()) <= 0:
+                        continue
+                    esc_sp = escape_label(sprint_key)
+                    for tier_name, total_tok in tiers.items():
+                        esc_tier = escape_label(tier_name)
+                        lines.append(
+                            f'moe_swarm_sprint_tokens_total{{sprint="{esc_sp}",tier="{esc_tier}"}} {total_tok:.0f} {latest_delg_ts:.3f}'
+                        )
         except Exception as e:
             print(f"Warning parsing delegation runs: {e}")
 
