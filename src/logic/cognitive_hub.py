@@ -1008,6 +1008,43 @@ def build_two_mice_stream_packet(
 # Objective: Manage multi-node reasoning waterfall and strategic routing.
 
 
+STRONG_RAG_SOFT_FLOOR_DISTANCE: float = 0.48
+STRONG_RAG_ARCHIVE_COLLECTIONS: frozenset[str] = frozenset({
+    "long_term_wisdom",
+    "career_ledger",
+    "artifact_vault",
+    "wisdom_dna",
+    "behavioral_dna",
+    "feature_dna",
+    "lab_journal",
+    "focal_dna",
+})
+
+def should_apply_strong_rag_soft_floor(
+    domain_val: str,
+    target_domains: list,
+    pre_triage: dict | None,
+    max_distance: float = STRONG_RAG_SOFT_FLOOR_DISTANCE,
+) -> list[str]:
+    """[SPR-117.2 / VIBE-020] Evidence-gated soft floor for mis-triaged lab_internal turns.
+    Returns [best_collection] ONLY when domain is 'lab_internal', target_domains is empty,
+    and pre_triage found a strong semantic hit (< max_distance) in an archive/DNA store.
+    Never overrides 'social', 'feedback', or 'unclear' zero-RAG turns."""
+    if str(domain_val or "").strip().lower() != "lab_internal":
+        return []
+    if target_domains:
+        return []
+    if not isinstance(pre_triage, dict):
+        return []
+    best_col = str(pre_triage.get("best_collection") or "").strip()
+    try:
+        min_dist = float(pre_triage.get("min_distance", 1.0))
+    except (TypeError, ValueError):
+        return []
+    if best_col in STRONG_RAG_ARCHIVE_COLLECTIONS and min_dist < max_distance:
+        return [best_col]
+    return []
+
 class CognitiveHub:
 
     def __init__(
@@ -2478,7 +2515,7 @@ class CognitiveHub:
             context = live_telemetry_chunk
             # [VIBE-020] Additive Hydration: Stack RAG context if target_domains are present
             if t_parsed.get("target_domains"):
-                rag_context = await self._fetch_rag_context(turn, t_parsed, request_id=request_id)
+                rag_context = await self._fetch_rag_context(turn, t_parsed, request_id=request_id, pre_triage=pre_triage_res)
                 if rag_context:
                     context += f"\n\n[RAG_CONTEXT]:\n{rag_context}"
 
@@ -2491,8 +2528,15 @@ class CognitiveHub:
             # If it's not casual, ensure Pinky synthesizes the RAG hints rather than just dumping them.
             behavioral_guidance = "[MODE]: SYNTHESIS (Do not raw-dump tags or RAG refs. Speak conversationally, using the provided context as background knowledge.)"
             # Pass the triage hints as context so Pinky has something to synthesize.
-            rag_context = await self._fetch_rag_context(turn, t_parsed, request_id=request_id)
-            context = f"Triage Situation: {t_parsed.get('situation', '')}\nTriage Hints: {t_parsed.get('hints', '')}"
+            rag_context = await self._fetch_rag_context(turn, t_parsed, request_id=request_id, pre_triage=pre_triage_res)
+            sit_val = str(t_parsed.get("situation") or "").strip()
+            hint_val = str(t_parsed.get("hints") or "").strip()
+            header_parts = []
+            if sit_val:
+                header_parts.append(f"Triage Situation: {sit_val}")
+            if hint_val:
+                header_parts.append(f"Triage Hints: {hint_val}")
+            context = "\n".join(header_parts)
             if rag_context:
                 context += f"\n\n[RAG_CONTEXT]:\n{rag_context}"
                 # [FEAT-485] Epistemological Archival Reasoning Protocol
@@ -2523,7 +2567,7 @@ class CognitiveHub:
                 handover_context = rag_context
             else:
                 handover_context = context or await self._fetch_rag_context(
-                    turn, t_parsed, request_id=request_id
+                    turn, t_parsed, request_id=request_id, pre_triage=pre_triage_res
                 )
 
         handover_success = await self._run_two_mice_handover(
@@ -3091,7 +3135,7 @@ class CognitiveHub:
             triage_result["_hyde_tier"] = DIRECT_RAW_QUERY
         return "", DIRECT_RAW_QUERY
 
-    async def _fetch_rag_context(self, turn, t_parsed, n_results=3, request_id: str = "default"):
+    async def _fetch_rag_context(self, turn, t_parsed, n_results=3, request_id: str = "default", pre_triage: dict | None = None):
         """[FEAT-437/442/454/541] Post-triage RAG retrieval with Two-Stage Zero-Duplicate Cache:
         Passes AI-produced HyDE vector text or utilizes pre-triage vector probe results from
         ChromaDB collections to bypass redundant database lookups (0ms cache hits)."""
@@ -3107,6 +3151,10 @@ class CognitiveHub:
         hyde, hyde_tier = await self.resolve_hyde_vector(
             turn, t_parsed, request_id=request_id
         )
+        soft_cols = should_apply_strong_rag_soft_floor(domain_val, target_domains, pre_triage)
+        if soft_cols:
+            target_domains = soft_cols
+            logging.info(f"[HUB] [SPR-117.2] Strong pre-triage RAG soft floor engaged: domain=lab_internal -> {soft_cols} (dist={pre_triage.get('min_distance')})")
         if domain_val in ("lab_internal", "unclear", "feedback", "social") and not target_domains:
             return ""
         if domain_val in ("unknown", "standard") and not target_domains and not search_required:
