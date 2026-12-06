@@ -90,7 +90,8 @@ class TestMetaGroundingAndNegativeRAG:
         assert is_meta_lexicon("Check the override_parser status.") is True
         assert is_meta_lexicon("How does PCIe gen 5 compare to gen 4?") is False
 
-    def test_meta_vibe_and_domain_override(self):
+    def test_meta_vibe_and_domain_semantic_passthrough(self):
+        """[BKM-015 / SPR-117.8] Keywords do not clobber LLM vibe; policy resolves standard -> lab_internal."""
         query = "Can we inspect the audio_pipeline status?"
         initial_triage = {
             "vibe": "TECHNICAL",
@@ -98,7 +99,7 @@ class TestMetaGroundingAndNegativeRAG:
             "inferred_intent": "inspecting pipeline",
         }
         vibe, domain = classify_vibe_and_domain(query, initial_triage)
-        assert vibe == "META"
+        assert vibe == "TECHNICAL"
         assert domain == "lab_internal"
 
     def test_lab_dna_collection_scoping(self):

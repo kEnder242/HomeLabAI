@@ -351,13 +351,13 @@ class TestIsMetaLexicon:
 class TestClassifyVibeAndDomain:
     """Meta-lexicon override, greeting fast-path, and WYWO detection."""
 
-    def test_meta_override(self) -> None:
-        """Meta keyword -> vibe=META, domain=lab_internal regardless of parsed."""
+    def test_meta_keyword_does_not_override_llm_semantics(self) -> None:
+        """[BKM-015 / SPR-117.8] Keywords like audio_pipeline do NOT override LLM triage."""
         vibe, domain = classify_vibe_and_domain(
             "What is the audio_pipeline status?",
-            {"vibe": "TECHNICAL", "domain": "exp_tlm"},
+            {"vibe": "TECHNICAL", "domain": "lab_internal"},
         )
-        assert vibe == "META"
+        assert vibe == "TECHNICAL"
         assert domain == "lab_internal"
 
     def test_passthrough_no_meta(self) -> None:
@@ -430,14 +430,14 @@ class TestClassifyVibeAndDomain:
         assert vibe == "UNCLEAR"
         assert domain == "unclear"
 
-    def test_meta_with_vllm(self) -> None:
-        """vllm keyword overrides even when parsed says HISTORICAL."""
+    def test_vllm_keyword_does_not_override_historical_semantics(self) -> None:
+        """[BKM-015 / SPR-117.8] vllm keyword does NOT clobber LLM HISTORICAL classification."""
         vibe, domain = classify_vibe_and_domain(
             "The vllm model swap failed",
             {"vibe": "HISTORICAL", "domain": "work_history"},
         )
-        assert vibe == "META"
-        assert domain == "lab_internal"
+        assert vibe == "HISTORICAL"
+        assert domain == "work_history"
 
     def test_technical_query_passthrough(self) -> None:
         """Genuine technical query passes through to LLM classification."""
@@ -568,11 +568,11 @@ class TestTriageEngine:
         assert result["vibe"] == "TECHNICAL"
         assert result["domain"] == "exp_tlm"
 
-    def test_evaluate_triage_meta_override(self) -> None:
-        """Meta-lexicon in query overrides LLM triage output."""
+    def test_evaluate_triage_preserves_llm_semantics_over_keywords(self) -> None:
+        """[BKM-015 / SPR-117.8] Main flow trusts LLM semantic vibe/domain without keyword override."""
         triage_json = (
             '{"inferred_intent": "check system", "addressed_to": "BRAIN", '
-            '"vibe": "TECHNICAL", "domain": "exp_tlm", "casual": 0.2, '
+            '"vibe": "OPERATIONAL", "domain": "lab_internal", "casual": 0.2, '
             '"intrigue": 0.5, "importance": 0.5, "hyde_vector_text": ""}'
         )
         resident = _MockResident(triage_json)
@@ -585,7 +585,7 @@ class TestTriageEngine:
             )
         )
 
-        assert result["vibe"] == "META"
+        assert result["vibe"] == "OPERATIONAL"
         assert result["domain"] == "lab_internal"
 
     def test_evaluate_triage_hyde_scrubbed(self) -> None:

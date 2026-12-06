@@ -192,6 +192,9 @@ def scrub_hyde_vector(hyde_text: str) -> str:
 # 5. is_meta_lexicon
 # ═══════════════════════════════════════════════════════════════════════════════
 
+# [BKM-015 / SPR-117.8] DEPRECATED POST-CHECK HELPER ONLY.
+# Never called in runtime triage main flows; retained strictly for post-hoc
+# diagnostic checks and unit-test import compatibility.
 _META_KEYWORDS: frozenset[str] = frozenset(
     {
         "audio_pipeline",
@@ -213,11 +216,11 @@ _META_KEYWORDS: frozenset[str] = frozenset(
 
 
 def is_meta_lexicon(query: str) -> bool:
-    """Identify live system component keywords in *query*.
+    """[DEPRECATED POST-CHECK HELPER — BKM-015 / SPR-117.8]
 
-    Returns ``True`` when the lowercased query contains any of the known
-    lab-module keywords that indicate the user is talking about the lab's
-    own infrastructure rather than an external technical topic.
+    Diagnostic helper to identify live system component keywords in *query*.
+    Never invoked in the runtime triage main flow (``classify_vibe_and_domain``);
+    retained strictly for post-check audits and backward-compatible imports.
 
     Parameters
     ----------
@@ -311,9 +314,10 @@ def classify_vibe_and_domain(
 ) -> tuple[str, str]:
     """Enforce vibe and domain mapping against declarative policy and sandbox incubator.
 
-    Checks:
+    [BKM-015 / SPR-117.8] Main-flow purity: trusts the LLM's semantic ``vibe``
+    and ``domain`` without keyword-based lexicon overrides. Checks:
       1. Active candidate sandbox routes in RouteIncubator (FEAT-472).
-      2. Hardcoded meta-lexicon detection (is_meta_lexicon).
+      2. Explicit ``feedback:`` command prefix or semantic ``feedback`` domain.
       3. Validated declarative policy from TriagePolicyLoader (FEAT-467).
     """
     inc = incubator or _DEFAULT_INCUBATOR
@@ -331,17 +335,15 @@ def classify_vibe_and_domain(
         except Exception:
             pass
 
-    # 2. Check explicit feedback prefix or feedback domain
+    # 2. Check explicit feedback prefix or semantic feedback domain
     if (
         query.strip().lower().startswith("feedback:")
         or parsed_json.get("domain") == "feedback"
     ):
         return "META", "feedback"
 
-    # 3. Check meta lexicon
-    if is_meta_lexicon(query):
-        return _META_DOMAIN_OVERRIDES["vibe"], _META_DOMAIN_OVERRIDES["domain"]
-
+    # [BKM-015 / SPR-117.8] Semantic passthrough: is_meta_lexicon() is retired
+    # from the main triage flow so keywords never clobber LLM semantic intent.
     vibe = str(parsed_json.get("vibe", "CASUAL")).upper()
     domain = str(parsed_json.get("domain", "standard"))
 
@@ -469,6 +471,9 @@ _BRAIN_PERSONA_SPEC: str = (
     "and system architecture before any character speaks."
 )
 
+# [BKM-015 / SPR-117.8] DEPRECATED POST-CHECK SYMBOLS ONLY.
+# Unused in runtime triage main flows (evaluate_turn / step_triage); retained
+# solely for legacy post-check test import compatibility.
 _GREETING_SHORT_CIRCUIT: set[str] = {
     "hi",
     "hey",
@@ -480,9 +485,6 @@ _GREETING_SHORT_CIRCUIT: set[str] = {
     "yo",
 }
 
-# ── Fast-path heuristic patterns ─────────────────────────────────────────
-# CASUAL greeting regex: matches colloquial pleasantries that require no
-# lab context and should bypass the heavy LLM classification prompt.
 _GREETING_RE: re.Pattern[str] = re.compile(
     r"^(?:"
     r"how(?:'?re|'?s|\s+(?:are|is))\s+(?:things|you(?:rself)?(?:\s+doing)?|it\s+going|everything|life)\b|"

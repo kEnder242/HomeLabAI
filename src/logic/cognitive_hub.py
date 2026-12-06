@@ -1009,16 +1009,7 @@ def build_two_mice_stream_packet(
 
 
 STRONG_RAG_SOFT_FLOOR_DISTANCE: float = 0.48
-STRONG_RAG_ARCHIVE_COLLECTIONS: frozenset[str] = frozenset({
-    "long_term_wisdom",
-    "career_ledger",
-    "artifact_vault",
-    "wisdom_dna",
-    "behavioral_dna",
-    "feature_dna",
-    "lab_journal",
-    "focal_dna",
-})
+
 
 def should_apply_strong_rag_soft_floor(
     domain_val: str,
@@ -1026,9 +1017,10 @@ def should_apply_strong_rag_soft_floor(
     pre_triage: dict | None,
     max_distance: float = STRONG_RAG_SOFT_FLOOR_DISTANCE,
 ) -> list[str]:
-    """[SPR-117.2 / VIBE-020] Evidence-gated soft floor for mis-triaged lab_internal turns.
-    Returns [best_collection] ONLY when domain is 'lab_internal', target_domains is empty,
-    and pre_triage found a strong semantic hit (< max_distance) in an archive/DNA store.
+    """[SPR-117.2 / SPR-117.8 / VIBE-020 / BKM-015] Collection-agnostic semantic hint
+    for lab_internal turns lacking explicit target_domains.
+    Forwards [best_collection] when pre_triage surfaced a close semantic match
+    (< max_distance) without relying on a hardcoded static collection allowlist.
     Never overrides 'social', 'feedback', or 'unclear' zero-RAG turns."""
     if str(domain_val or "").strip().lower() != "lab_internal":
         return []
@@ -1037,11 +1029,13 @@ def should_apply_strong_rag_soft_floor(
     if not isinstance(pre_triage, dict):
         return []
     best_col = str(pre_triage.get("best_collection") or "").strip()
+    if not best_col:
+        return []
     try:
         min_dist = float(pre_triage.get("min_distance", 1.0))
     except (TypeError, ValueError):
         return []
-    if best_col in STRONG_RAG_ARCHIVE_COLLECTIONS and min_dist < max_distance:
+    if min_dist < max_distance:
         return [best_col]
     return []
 
@@ -3091,8 +3085,10 @@ class CognitiveHub:
         soft_cols = should_apply_strong_rag_soft_floor(domain_val, target_domains, pre_triage)
         if soft_cols:
             target_domains = soft_cols
-            logging.info(f"[HUB] [SPR-117.2] Strong pre-triage RAG soft floor engaged: domain=lab_internal -> {soft_cols} (dist={pre_triage.get('min_distance')})")
-        if domain_val in ("lab_internal", "unclear", "feedback", "social") and not target_domains:
+            logging.info(f"[HUB] [SPR-117.8] Strong pre-triage semantic hint applied: domain=lab_internal -> {soft_cols} (dist={pre_triage.get('min_distance')})")
+        # [SPR-117.8 / BKM-015 / VIBE-020] Zero-RAG short-circuit strictly guards
+        # social/feedback/unclear; lab_internal flows naturally to Archive RAG + Brain Gatekeeper.
+        if domain_val in ("unclear", "feedback", "social") and not target_domains:
             return ""
         if domain_val in ("unknown", "standard") and not target_domains and not search_required:
             return ""
