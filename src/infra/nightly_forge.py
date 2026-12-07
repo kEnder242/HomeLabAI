@@ -536,34 +536,88 @@ def compact_foyer_queue(max_age_sec: float = 7200.0) -> dict:
 
 
 def flush_swap_residency() -> bool:
-    """[FEAT-665 / Story 111.21] Restart headroom-proxy.service to flush swap residency and re-validate foyer health.
+    """[FEAT-665 / Story 111.21 / BKM-062] Restart headroom-proxy.service to flush swap residency and verify health.
 
-    Restarts ``headroom-proxy.service`` via ``systemctl --user`` to terminate its
-    resident swap allocation (~700MB NVSHMEM), then polls
-    http://127.0.0.1:8787/health for up to 25s until HTTP 200 confirms the foyer
-    daemon is healthy again. All exceptions are swallowed so a swap/health hiccup
-    can never abort the nightly forge flow.
+    Injects the user session D-Bus environment (XDG_RUNTIME_DIR / DBUS_SESSION_BUS_ADDRESS)
+    so ``systemctl --user`` succeeds when invoked from the system unit
+    ``field-notes-nightly.service``. Enforces BKM-062 anti-green-lie: fails loudly
+    (returns False + ERROR log) if systemctl returns non-zero or MainPID does not change,
+    then polls http://127.0.0.1:8787/health for up to 25s until HTTP 200 confirms recovery.
     """
+    uid = os.getuid()
+    user_env = os.environ.copy()
+    user_env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{uid}")
+    user_env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{uid}/bus")
+
+    def _get_main_pid() -> str:
+        try:
+            r = subprocess.run(
+                ["systemctl", "--user", "show", "-p", "MainPID", "--value", "headroom-proxy.service"],
+                env=user_env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            return r.stdout.strip() if r.returncode == 0 else ""
+        except Exception:
+            return ""
+
+    old_pid = _get_main_pid()
+
     # 1. Restart headroom-proxy.service to flush its swap allocation
     try:
-        subprocess.run(
+        res = subprocess.run(
             ["systemctl", "--user", "restart", "headroom-proxy.service"],
+            env=user_env,
+            capture_output=True,
+            text=True,
             check=False,
             timeout=30,
         )
-        logger.info(
-            "[FEAT-665] systemctl --user restart headroom-proxy.service executed to flush headroom swap."
-        )
+        if res.returncode != 0:
+            err_detail = (res.stderr or res.stdout or "").strip() or f"exit {res.returncode}"
+            logger.error(
+                f"[FEAT-665] headroom-proxy restart FAILED (rc={res.returncode}): {err_detail}"
+            )
+            write_step_log(
+                "HEADROOM_SWAP_FLUSH_FAILED",
+                f"systemctl --user restart headroom-proxy.service failed (rc={res.returncode}): {err_detail}",
+                severity="ERROR",
+            )
+            return False
     except Exception as e:
-        logger.warning(f"[FEAT-665] headroom-proxy restart warning: {e}")
+        logger.error(f"[FEAT-665] headroom-proxy restart exception: {e}")
+        write_step_log(
+            "HEADROOM_SWAP_FLUSH_FAILED",
+            f"headroom-proxy restart exception: {e}",
+            severity="ERROR",
+        )
+        return False
 
-    # 2. Record the headroom swap flush step
-    write_step_log(
-        "HEADROOM_SWAP_FLUSH",
-        "Flushed headroom swap via systemctl --user restart headroom-proxy.service",
+    new_pid = _get_main_pid()
+    if old_pid and old_pid != "0" and new_pid == old_pid:
+        logger.error(
+            f"[FEAT-665] headroom-proxy MainPID unchanged after restart (PID {old_pid}); swap flush unverified."
+        )
+        write_step_log(
+            "HEADROOM_SWAP_FLUSH_FAILED",
+            f"headroom-proxy MainPID unchanged after restart (PID {old_pid})",
+            severity="ERROR",
+        )
+        return False
+
+    logger.info(
+        f"[FEAT-665] headroom-proxy.service restarted to flush swap (PID {old_pid or 'none'} -> {new_pid or 'unknown'})."
     )
 
-    # 3. Poll foyer health endpoint for up to 25s
+    # 2. Record the verified headroom swap flush step
+    write_step_log(
+        "HEADROOM_SWAP_FLUSH",
+        f"Flushed headroom swap via systemctl --user restart headroom-proxy.service (PID {old_pid or 'none'} -> {new_pid or 'unknown'})",
+    )
+
+    # 3. Poll headroom proxy health endpoint for up to 25s
     health_url = "http://127.0.0.1:8787/health"
     deadline = time.monotonic() + 25
     healthy = False
@@ -571,7 +625,7 @@ def flush_swap_residency() -> bool:
         try:
             resp = requests.get(health_url, timeout=2)
             if resp.status_code == 200:
-                logger.info(f"[FEAT-665] Foyer health probe OK: HTTP 200 at {health_url}")
+                logger.info(f"[FEAT-665] Headroom proxy health probe OK: HTTP 200 at {health_url}")
                 healthy = True
                 break
         except Exception:
@@ -581,7 +635,7 @@ def flush_swap_residency() -> bool:
 
     if not healthy:
         logger.warning(
-            f"[FEAT-665] Foyer health probe at {health_url} did not return HTTP 200 within 25s."
+            f"[FEAT-665] Headroom proxy health probe at {health_url} did not return HTTP 200 within 25s."
         )
     return healthy
 
