@@ -2013,6 +2013,7 @@ class CognitiveHub:
                 "interest": round(float(cur_int), 2) if cur_int is not None else 0.0,
             }
         )
+        return clean_text
 
     async def _check_dynamic_audit(self, source, token):
         """Placeholder for FEAT-190 The Judge."""
@@ -4001,17 +4002,20 @@ class CognitiveHub:
                 self.turn_thought_trace["audit"] = chat_delivery  # [STORY 108.2] Primary entailment-audit key
                 self.turn_thought_trace["critique"] = chat_delivery  # [STORY 108.2] Backward-compatible alias
                 # [Story 108.27 / BKM-094 Nuked] Always dispatch Coherence Critic delivery
-                await self.execute_dispatch(
+                delivered_wire_text = await self.execute_dispatch(
                     chat_delivery,
                     "Pinky (Coherence Critic)",
                     shutdown_event=shutdown_event,
                     final=True,
                 )
 
-                # [FEAT-691] Post-delivery reverse-delta & format-bleed canary
-                # judge_input_text = exact Pinky/Brain response text sent to entailment audit (strategic_response)
-                # delivered_text = final delivered/persisted Pinky/Brain response (chat_delivery dispatched to chat)
-                wire_truth = evaluate_wire_truth(strategic_response, chat_delivery)
+                # [FEAT-691] Post-delivery reverse-delta & format-bleed canary:
+                # Compare finalized spoken delivery (chat_delivery) against the exact
+                # sanitized payload dispatched onto the wire (delivered_wire_text) —
+                # never Deep Thought's strategic_response against Pinky's distinct reaction.
+                wire_truth = evaluate_wire_truth(
+                    chat_delivery, delivered_wire_text if delivered_wire_text is not None else chat_delivery
+                )
                 if self.broadcast:
                     await self.broadcast(
                         {

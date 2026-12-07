@@ -439,3 +439,117 @@ if __name__ == "__main__":
     import sys
 
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+class TestEntailmentAuditWireTruthApplesToApples:
+    """[FEAT-691] Regression: Pinky's reaction to Deep Thought's synthesis must NOT
+    false-trigger wire_delta_mismatch, while genuine wire bleed still hard-fails."""
+
+    def test_execute_dispatch_returns_sanitized_wire_text(self):
+        hub = _make_hub()
+        sent = []
+
+        async def _capture(msg):
+            sent.append(msg)
+
+        hub.broadcast = _capture
+        wire_text = _run_async(
+            hub.execute_dispatch("GPU 0 is healthy at 33°C.", "Pinky (Coherence Critic)", final=True)
+        )
+        assert wire_text == "GPU 0 is healthy at 33°C."
+        assert sent[-1]["brain"] == wire_text
+
+    def test_distinct_pinky_reaction_does_not_false_flag_delta(self, tmp_path, monkeypatch):
+        """When Pinky reacts in her own words to Deep Thought's synthesis,
+        wire_truth compares chat_delivery vs dispatched wire text (not strategic_response)."""
+        import builtins
+
+        hub = _make_hub()
+        hub.residents["pinky"] = MagicMock()
+        wire_frames = []
+
+        async def _capture(msg):
+            wire_frames.append(msg)
+
+        hub.broadcast = _capture
+
+        async def _fake_stream(*args, **kwargs):
+            yield '{"score": 4, "slop_found": false, "reasoning": "grounded", "cartoon_retort": "Narf! GPU 0 looks cool and happy at 33C, Brain!"}'
+
+        hub._process_node_stream = _fake_stream
+        hub.turn_thought_trace = {}
+
+        real_open = builtins.open
+        tmp_ledger = tmp_path / "foyer_stage_ledger.jsonl"
+
+        def _redirect_open(path, *args, **kwargs):
+            if str(path).endswith("foyer_stage_ledger.jsonl"):
+                return real_open(tmp_ledger, *args, **kwargs)
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", _redirect_open)
+
+        _run_async(
+            hub.step_entailment_audit(
+                "Check GPU thermals",
+                "Deep Thought",
+                "Formal Deep Thought architectural synthesis: RTX 2080 Ti telemetry confirms 33C die temperature and 81% VRAM residency under BKM-035.",
+                "GPU 0 33C VRAM 81%",
+                0.8,
+                request_id="req-wt-clean",
+            )
+        )
+
+        wt_frames = [f for f in wire_frames if f.get("brain_source") == "System (Wire Truth)"]
+        assert len(wt_frames) == 1
+        wt = wt_frames[0]["wire_truth"]
+        assert wt["format_bleed_detected"] is False
+        assert wt["wire_delta_mismatch"] is False
+        assert wt["passed"] is True
+        assert wt["sequence_ratio"] >= 0.98
+
+    def test_leaked_json_in_pinky_delivery_still_flags_bleed(self, tmp_path, monkeypatch):
+        """Genuine format bleed on the dispatched chat wire still fails the canary."""
+        import builtins
+
+        hub = _make_hub()
+        hub.residents["pinky"] = MagicMock()
+        wire_frames = []
+
+        async def _capture(msg):
+            wire_frames.append(msg)
+
+        hub.broadcast = _capture
+
+        async def _fake_stream(*args, **kwargs):
+            yield '{"score": 4, "slop_found": false, "reasoning": "ok", "cartoon_retort": "Look Brain: {\\"score\\": 4, \\"verdict\\": \\"ok\\"}"}'
+
+        hub._process_node_stream = _fake_stream
+        hub.turn_thought_trace = {}
+
+        real_open = builtins.open
+        tmp_ledger = tmp_path / "foyer_stage_ledger.jsonl"
+
+        def _redirect_open(path, *args, **kwargs):
+            if str(path).endswith("foyer_stage_ledger.jsonl"):
+                return real_open(tmp_ledger, *args, **kwargs)
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(builtins, "open", _redirect_open)
+
+        _run_async(
+            hub.step_entailment_audit(
+                "Check GPU thermals",
+                "Deep Thought",
+                "Deep Thought formal synthesis.",
+                "GPU 0 33C",
+                0.8,
+                request_id="req-wt-bleed",
+            )
+        )
+
+        wt_frames = [f for f in wire_frames if f.get("brain_source") == "System (Wire Truth)"]
+        assert len(wt_frames) == 1
+        wt = wt_frames[0]["wire_truth"]
+        assert wt["format_bleed_detected"] is True
+        assert wt["passed"] is False
