@@ -105,6 +105,7 @@ _DOMAIN_COLLECTION_MAP: dict[str, list[str]] = {
     "lab": ["lab_journal", "lab_infrastructure"],
     "lab_infrastructure": ["lab_infrastructure"],
     "lab_journal": ["lab_journal"],
+    "lab_internal": ["lab_infrastructure", "behavioral_dna", "feature_dna", "lab_journal"],
     "career": ["career_ledger", "artifact_vault", "lab_journal", "discovery"],
     "career_ledger": ["career_ledger", "artifact_vault", "lab_journal", "discovery"],
     "work_history": ["career_ledger", "artifact_vault", "lab_journal", "discovery"],
@@ -501,6 +502,47 @@ def resolve_collection_scope(
             result.append(coll)
 
     return result
+
+
+def resolve_multi_axis_collections(
+    vibes: list[str] | None = None,
+    domains: list[str] | None = None,
+    target_domains: list[str] | None = None,
+) -> list[str]:
+    """[FEAT-692] Union target collections across all additive vibes and domains.
+
+    Preserves first-seen order without duplicates. Used on hybrid edge-case
+    turns where multiple triage voters returned distinct domains/vibes.
+    """
+    seen: set[str] = set()
+    merged: list[str] = []
+    for tok in (target_domains or []):
+        low = str(tok or "").strip().lower()
+        if not low:
+            continue
+        cols = [low] if low in _KNOWN_CHROMA_COLLECTIONS else _DOMAIN_COLLECTION_MAP.get(low, [])
+        for c in cols:
+            if c not in seen:
+                seen.add(c)
+                merged.append(c)
+
+    for d in (domains or []):
+        d_low = str(d or "").strip().lower()
+        for c in _DOMAIN_COLLECTION_MAP.get(d_low, []):
+            if c not in seen:
+                seen.add(c)
+                merged.append(c)
+
+    for v in (vibes or []):
+        v_up = str(v or "").strip().upper()
+        if v_up == "HISTORICAL" and "career_ledger" not in seen:
+            seen.add("career_ledger")
+            merged.append("career_ledger")
+        elif v_up in ("TECHNICAL", "OPERATIONAL", "FORENSIC") and "behavioral_dna" not in seen:
+            seen.add("behavioral_dna")
+            merged.append("behavioral_dna")
+
+    return merged
 
 
 # ─── Convenience Aliases ────────────────────────────────────────────────────

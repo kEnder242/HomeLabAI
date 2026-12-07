@@ -2288,5 +2288,14 @@ for task in done:
    ```
 3. **Telemetry Accountability**: Telemetry ledgers (`telemetry_ledger.jsonl` and `live_usage_stream.jsonl`) must distinguish between primary authoritative execution and emergency standby fallback activations.
 
+### 4. Stage-Scoped Evolution: Stage 2 Additive Tri-Triage vs. Stage 5 Sovereign Synthesis (`[FEAT-692]` / Sprint 117.0 Phase 3)
+Under operator-approved evolution (`2026-12-06`, `SPR-117.0 Phase 3`), silicon authority is explicitly separated by pipeline stage:
+1. **Stage 5 Sovereign Deep Thought Synthesis (Strict Seat Precedence Preserved):** `BicameralNode("Thought")` locks its inference seat strictly in declarative order (`M5_AIR` → `KENDER` → `localhost`) via `config/infrastructure.json` (`nodes.thought`). Local silicon never preempts an active M5 Air synthesis turn.
+2. **Stage 2 Multi-Node Additive Tri-Triage (`[FEAT-692]`):** When `triage_additive_union.enabled: true` in `config/infrastructure.json`, Stage 2 triage intentionally dispatches all reachable seats (`LOCAL :8088`, `KENDER :11435`, `M5_AIR :8002`) **concurrently at `t = 0`** (zero pre-launch skew delay) and waits for a single configurable `grace_window_ms` after the first valid vote before cancelling any cold/lagging straggler.
+   - **Tie-Break Authority:** `merge_triage_candidates()` preserves strict authority ordering (`deep_thought` / `m5_air` `3` > `kender` `2` > `vllm` `1`) for primary `vibe`/`domain`/`winner` selection.
+   - **Additive Multi-Axis Composition:** All arriving voters contribute additively to `vibes: list[str]`, `domains: list[str]`, `target_domains: list[str]`, and conservative scalars (`importance=max`, `intrigue=max`, `casual=min`) so matching votes collapse cleanly to length-1 while boundary/edge primers compose emergent hybrid grounding without cold-node stalls.
+   - **Chicken-Bit Escape Hatch:** Setting `triage_additive_union.enabled: false` restores the legacy single-winner speculative relay instantly with zero code changes.
+
+
 
 

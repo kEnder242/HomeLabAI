@@ -84,7 +84,11 @@ def test_kender_slow_vllm_wins():
     """Test Case 2: Deep Thought slow, vLLM speculative win."""
     async def _test():
         relay = SpeculativeTriageRelay(
-            mock_broadcast, mock_kender_slow, mock_vllm_medium, t_warmed=0.1
+            mock_broadcast,
+            mock_kender_slow,
+            mock_vllm_medium,
+            t_warmed=0.1,
+            triage_union_enabled=False,
         )
         # head_start = 0.2s. Deep Thought sleeps 1.0s, vLLM sleeps 0.2s.
         result, winner = await relay.relay("test", {}, {}, "req2")

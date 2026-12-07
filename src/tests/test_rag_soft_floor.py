@@ -97,3 +97,22 @@ def test_fetch_rag_context_strict_zero_rag_on_social_feedback_unclear():
         res = asyncio.run(hub._fetch_rag_context("turn text", t_parsed, request_id="r", pre_triage=pre))
         assert res == ""
         assert archive.called is False, f"Zero-RAG domain '{d}' must never call archive"
+
+
+def test_fetch_rag_context_hybrid_multi_domain_unions_collections():
+    """[FEAT-692] Hybrid edge turn with multiple domains composes unioned archive collections."""
+    archive = _FakeArchive()
+    hub = _make_stub_hub(archive)
+    t_parsed = {
+        "domain": "work_history",
+        "domains": ["work_history", "lab_internal"],
+        "vibe": "HISTORICAL",
+        "vibes": ["HISTORICAL", "OPERATIONAL"],
+        "target_domains": [],
+        "search_required": False,
+    }
+    asyncio.run(hub._fetch_rag_context("compare live 2080 Ti thermal cap vs 2022 Aurora PECI", t_parsed, request_id="r-hyb"))
+    assert archive.called is True
+    assert "career_ledger" in archive.last_params["target_domains"]
+    assert "behavioral_dna" in archive.last_params["target_domains"]
+    assert "lab_infrastructure" in archive.last_params["target_domains"]

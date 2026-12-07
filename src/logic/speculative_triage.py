@@ -65,14 +65,18 @@ def _load_triage_preference() -> str:
 
 
 def _load_triage_union_config() -> dict[str, Any]:
-    """[STORY 117.3] Read the configurable multi-node triage additive union config.
+    """[STORY 117.3 / FEAT-692] Read the configurable multi-node triage additive union config.
 
-    Returns {'enabled': bool, 'grace_window_ms': int} with safe defaults
-    (disabled, 600ms) when the `triage_additive_union` block is absent or
-    malformed. The chicken bit defaults OFF so the legacy speculative race
-    remains byte-for-byte unchanged unless an operator opts in.
+    Returns {'enabled': bool, 'grace_window_ms': int, 'tri_triage': bool} with
+    safe defaults (disabled, 600ms, tri_triage=False) when absent or malformed.
+    The chicken bit defaults OFF if missing so the legacy speculative race
+    remains byte-for-byte unchanged unless opted in.
     """
-    defaults: dict[str, Any] = {"enabled": False, "grace_window_ms": 600}
+    defaults: dict[str, Any] = {
+        "enabled": False,
+        "grace_window_ms": 600,
+        "tri_triage": False,
+    }
     try:
         config_path = _resolve_config_path()
         if config_path.exists():
@@ -82,26 +86,32 @@ def _load_triage_union_config() -> dict[str, Any]:
                 return {
                     "enabled": bool(raw.get("enabled", False)),
                     "grace_window_ms": int(raw.get("grace_window_ms", 600)),
+                    "tri_triage": bool(raw.get("tri_triage", False)),
                 }
     except Exception as e:
-        logging.warning(f"[STORY 117.3] Failed to load triage_additive_union: {e}")
+        logging.warning(f"[FEAT-692] Failed to load triage_additive_union: {e}")
     return defaults
 
 
-_TRIAGE_UNION_AUTHORITY = {"deep_thought": 2, "vllm": 1}
+_TRIAGE_UNION_AUTHORITY = {"deep_thought": 3, "m5_air": 3, "kender": 2, "vllm": 1}
+_LOW_SIGNAL_DOMAINS = frozenset({"social", "unclear", "unknown", ""})
+_LOW_SIGNAL_VIBES = frozenset({"CASUAL", "UNCLEAR", ""})
 
 
 def merge_triage_candidates(
     candidates: list[tuple[str, dict[str, Any]]],
 ) -> tuple[dict[str, Any], str]:
-    """[STORY 117.3] Merge multiple valid triage candidates via additive union.
+    """[STORY 117.3 / FEAT-692] Merge multiple valid triage candidates via additive union.
 
     Chooses the highest-authority candidate as the base payload
-    (deep_thought > vllm > other). target_domains are additively unioned across
-    all voters, preserving first-seen order while stripping empty strings and
-    deduplicating. Scalar signals combine conservatively:
-    importance=max, intrigue=max, casual=min. Stamps `triage_union_applied`
-    (True only when more than one candidate voted) and `triage_union_voters`.
+    (deep_thought/m5_air > kender > vllm > other). Emits authority-ordered,
+    deduplicated `vibes: list[str]` and `domains: list[str]` so unanimous votes
+    collapse to length 1 while boundary/edge primers compose emergent hybrid
+    grounding. Suppresses low-signal fallback noise (`social`/`unclear`,
+    `CASUAL`/`UNCLEAR`) when any voter identified a substantive topic, while
+    preserving unanimous zero-RAG classification untouched. target_domains are
+    additively unioned; scalars combine conservatively (importance=max,
+    intrigue=max, casual=min).
     """
     if not candidates:
         return {}, ""
@@ -109,8 +119,44 @@ def merge_triage_candidates(
     def _rank(name: str) -> int:
         return _TRIAGE_UNION_AUTHORITY.get(name, 0)
 
-    base_name, base = max(candidates, key=lambda c: _rank(c[0]))
+    ordered = sorted(candidates, key=lambda c: _rank(c[0]), reverse=True)
+    base_name, base = ordered[0]
     merged: dict[str, Any] = dict(base)
+
+    # Authority-ordered, deduplicated additive vibes & domains
+    raw_vibes: list[str] = []
+    seen_vibes: set[str] = set()
+    raw_domains: list[str] = []
+    seen_domains: set[str] = set()
+    for _name, cand in ordered:
+        v = str(cand.get("vibe") or "").strip().upper()
+        if v and v not in seen_vibes:
+            seen_vibes.add(v)
+            raw_vibes.append(v)
+        d = str(cand.get("domain") or "").strip().lower()
+        if d and d not in seen_domains:
+            seen_domains.add(d)
+            raw_domains.append(d)
+
+    # Suppress low-signal fallback noise when at least one voter found a substantive topic
+    substantive_domains = [d for d in raw_domains if d not in _LOW_SIGNAL_DOMAINS]
+    final_domains = substantive_domains if substantive_domains else raw_domains
+    substantive_vibes = [v for v in raw_vibes if v not in _LOW_SIGNAL_VIBES]
+    final_vibes = substantive_vibes if substantive_vibes else raw_vibes
+
+    if final_vibes:
+        merged["vibes"] = final_vibes
+        if str(merged.get("vibe") or "").strip().upper() in _LOW_SIGNAL_VIBES and substantive_vibes:
+            merged["vibe"] = final_vibes[0]
+    else:
+        merged["vibes"] = []
+
+    if final_domains:
+        merged["domains"] = final_domains
+        if str(merged.get("domain") or "").strip().lower() in _LOW_SIGNAL_DOMAINS and substantive_domains:
+            merged["domain"] = final_domains[0]
+    else:
+        merged["domains"] = []
 
     # Additive target_domains union (order-preserving, stripped, deduped).
     seen: set[str] = set()
@@ -139,7 +185,7 @@ def merge_triage_candidates(
 
     importances = [
         v
-        for v in (_numeric(c, "importance") for _, c in candidates)
+        for v in (_numeric(c, "importance") for _, c in ordered)
         if v is not None
     ]
     if importances:
@@ -147,14 +193,14 @@ def merge_triage_candidates(
 
     intrigues = [
         v
-        for v in (_numeric(c, "intrigue") for _, c in candidates)
+        for v in (_numeric(c, "intrigue") for _, c in ordered)
         if v is not None
     ]
     if intrigues:
         merged["intrigue"] = max(intrigues)
 
     casuals = [
-        v for v in (_numeric(c, "casual") for _, c in candidates) if v is not None
+        v for v in (_numeric(c, "casual") for _, c in ordered) if v is not None
     ]
     if casuals:
         merged["casual"] = min(casuals)
@@ -368,11 +414,14 @@ class SpeculativeTriageRelay:
         preferred_engine: str | None = None,
         triage_union_enabled: bool | None = None,
         triage_union_grace_ms: int | None = None,
+        tri_triage_enabled: bool | None = None,
+        extra_voters: dict[str, Any] | None = None,
     ):
         self.broadcast = broadcast_callback
         self.deep_thought_fn = deep_thought_fn or kender_fn
         self.kender_fn = self.deep_thought_fn  # backward compatibility
         self.vllm_fn = vllm_fn
+        self.extra_voters: dict[str, Any] = dict(extra_voters or {})
         self.t_warmed = t_warmed
         # [FEAT-531] 2x Rule for Warmed Speculative Head-Start Window (2 * 0.20s = 0.40s)
         self.head_start_window = 2 * t_warmed
@@ -384,18 +433,22 @@ class SpeculativeTriageRelay:
         self.lead_window = self.head_start_window
         self.socket_timeout = socket_timeout
         self.api_timeout = api_timeout
-        # [STORY 117.3] Configurable Multi-Node Triage Additive Union (chicken bit).
-        # Defaults OFF: the legacy speculative race executes unchanged unless an
-        # operator opts in via the declarative config in infrastructure.json or
-        # explicit constructor arguments.
-        if triage_union_enabled is None or triage_union_grace_ms is None:
+        # [STORY 117.3 / FEAT-692] Configurable Multi-Node Additive Tri-Triage (chicken bit).
+        if (
+            triage_union_enabled is None
+            or triage_union_grace_ms is None
+            or tri_triage_enabled is None
+        ):
             _union_cfg = _load_triage_union_config()
             if triage_union_enabled is None:
                 triage_union_enabled = bool(_union_cfg.get("enabled", False))
             if triage_union_grace_ms is None:
                 triage_union_grace_ms = int(_union_cfg.get("grace_window_ms", 600))
+            if tri_triage_enabled is None:
+                tri_triage_enabled = bool(_union_cfg.get("tri_triage", False))
         self.triage_union_enabled = bool(triage_union_enabled)
         self.triage_union_grace_ms = int(triage_union_grace_ms)
+        self.tri_triage_enabled = bool(tri_triage_enabled)
 
     async def relay(self, query, context, triage_schema, request_id="default"):
         """
@@ -468,45 +521,60 @@ class SpeculativeTriageRelay:
                 f"[FEAT-586] Preferred engine M5_AIR: granting dynamic lead window to Deep Thought (lead_window={self.lead_window:.3f}s)"
             )
 
-        # [STORY 117.3] Configurable Multi-Node Triage Additive Union.
-        # When enabled, both engines run concurrently with no head-start bias;
-        # the first valid triage opens a bounded grace window for the other,
-        # then all arrivals are additively unioned. Chicken bit OFF -> the
-        # legacy W_lead + FIRST_COMPLETED race below runs unchanged.
+        # [STORY 117.3 / FEAT-692] Configurable Multi-Node Additive Tri-Triage.
+        # Launches all reachable configured voters concurrently at t = 0 with
+        # zero artificial launch-delay skew; the first valid vote opens a single
+        # bounded grace window for all remaining voters, then arrivals are
+        # additively unioned (`deep_thought > kender > vllm`).
         if self.triage_union_enabled:
+            voter_launchers: list[tuple[str, Any]] = [
+                (lead_name, lead_launcher),
+                (racer_name, racer_launcher),
+            ]
+            if self.tri_triage_enabled and self.extra_voters:
+                for extra_name, extra_fn in self.extra_voters.items():
+                    if not callable(extra_fn):
+                        continue
+                    # Avoid double-hitting Kender if deep_thought fell back to KENDER
+                    if extra_name.lower() == "kender" and target_name == "KENDER":
+                        continue
+                    voter_launchers.append((extra_name, extra_fn))
+
+            voter_names = [n for n, _ in voter_launchers]
             logging.info(
-                f"[STORY 117.3] Additive union enabled (grace={self.triage_union_grace_ms}ms): launching {lead_name} + {racer_name} concurrently."
+                f"[FEAT-692] Additive tri-triage enabled (grace={self.triage_union_grace_ms}ms): launching {voter_names} concurrently at t=0."
             )
             t_launch = time.monotonic()
-            task_names = {}
-            lead_task = asyncio.create_task(
-                lead_launcher(query, context, triage_schema, request_id)
-            )
-            racer_task = asyncio.create_task(
-                racer_launcher(query, context, triage_schema, request_id)
-            )
-            task_names[lead_task] = lead_name
-            task_names[racer_task] = racer_name
+            task_names: dict[asyncio.Task, str] = {}
+            pending: set[asyncio.Task] = set()
+            for v_name, v_fn in voter_launchers:
+                task = asyncio.create_task(
+                    v_fn(query, context, triage_schema, request_id)
+                )
+                task_names[task] = v_name
+                pending.add(task)
 
             arrived: list[tuple[str, dict[str, Any]]] = []
-            pending = {lead_task, racer_task}
+            arrived_times: dict[str, float] = {}
 
-            # Await the first valid triage.
+            # Await the first valid triage vote.
             while pending and not arrived:
                 done, pending = await asyncio.wait(
                     pending, return_when=asyncio.FIRST_COMPLETED
                 )
+                now = time.monotonic()
                 for task in done:
                     name = task_names[task]
                     try:
                         result = task.result()
                     except Exception as e:
                         logging.warning(
-                            f"[STORY 117.3] Union candidate ({name}) failed: {e}"
+                            f"[FEAT-692] Union candidate ({name}) failed: {e}"
                         )
                         continue
                     if self._is_valid_triage(result):
                         arrived.append((name, result))
+                        arrived_times[name] = now - t_launch
 
             if not arrived:
                 for r in pending:
@@ -516,40 +584,50 @@ class SpeculativeTriageRelay:
                     await asyncio.gather(*pending, return_exceptions=True)
                 return None, None
 
-            # Bounded grace window for the slower engine.
+            # Single bounded grace window after the first valid vote so 2nd & 3rd voters can arrive.
             grace_s = max(0.0, float(self.triage_union_grace_ms) / 1000.0)
             if pending and grace_s > 0:
-                done_g, pending = await asyncio.wait(pending, timeout=grace_s)
-                for task in done_g:
-                    name = task_names[task]
-                    try:
-                        result = task.result()
-                    except Exception as e:
-                        logging.warning(
-                            f"[STORY 117.3] Union candidate ({name}) failed: {e}"
-                        )
-                        continue
-                    if self._is_valid_triage(result):
-                        arrived.append((name, result))
+                deadline = time.monotonic() + grace_s
+                while pending:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    done_g, pending = await asyncio.wait(
+                        pending, timeout=remaining, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if not done_g:
+                        break
+                    now = time.monotonic()
+                    for task in done_g:
+                        name = task_names[task]
+                        try:
+                            result = task.result()
+                        except Exception as e:
+                            logging.warning(
+                                f"[FEAT-692] Union candidate ({name}) failed: {e}"
+                            )
+                            continue
+                        if self._is_valid_triage(result):
+                            arrived.append((name, result))
+                            arrived_times[name] = now - t_launch
 
-            # Cleanly cancel any still-pending candidate.
+            # Cleanly cancel any still-pending straggler.
             for r in pending:
                 if not r.done():
                     r.cancel()
             if pending:
                 await asyncio.gather(*pending, return_exceptions=True)
 
-            # Observe EWMA latency for every arrived candidate.
-            elapsed = time.monotonic() - t_launch
+            # Observe per-voter EWMA latency.
             for name, _cand in arrived:
                 union_estimator = self._estimators.setdefault(
                     name, _EWMALatencyEstimator()
                 )
-                union_estimator.observe(elapsed)
+                union_estimator.observe(arrived_times.get(name, time.monotonic() - t_launch))
 
             merged, winner = merge_triage_candidates(arrived)
             logging.info(
-                f"[STORY 117.3] Additive union complete: voters={[n for n, _ in arrived]}, winner={winner}"
+                f"[FEAT-692] Additive union complete: voters={[n for n, _ in arrived]}, winner={winner}, vibes={merged.get('vibes')}, domains={merged.get('domains')}"
             )
             return self._finalize_payload(merged, winner, t_start), winner
 

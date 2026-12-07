@@ -760,19 +760,29 @@ def record_negative_exemplar(
     return entry
 
 
-def should_inject_career_bedrock(vibe: str, domain: str, target_domains: list = None) -> bool:
-    """[FEAT-434 / BKM-085 / VIBE-020] Inclusive-OR Trigger for Just-In-Time Career Bedrock Injection.
-    Governed by VIBE-020: Evaluates positive trigger flags without negative censorship or deny lists.
+def should_inject_career_bedrock(
+    vibe: str,
+    domain: str,
+    target_domains: list = None,
+    vibes: list[str] | None = None,
+    domains: list[str] | None = None,
+) -> bool:
+    """[FEAT-434 / BKM-085 / VIBE-020 / FEAT-692] Inclusive-OR Trigger for Just-In-Time Career Bedrock Injection.
+    Evaluates primary and additive unioned vibes/domains without negative censorship or deny lists.
     """
-    v_clean = str(vibe or "").strip().upper()
-    d_clean = str(domain or "").strip().lower()
+    all_vibes = {str(vibe or "").strip().upper()} | {
+        str(v or "").strip().upper() for v in (vibes or [])
+    }
+    all_domains = {str(domain or "").strip().lower()} | {
+        str(d or "").strip().lower() for d in (domains or [])
+    }
     targets = [str(t).lower() for t in (target_domains or [])]
 
     # Positive Trigger Flags (VIBE-020 Inclusive-OR)
     career_vibes = {"HISTORICAL", "CHRONICLE", "RETROSPECTIVE"}
     career_domains = {"work_history", "career", "lab_history", "career_timeline", "career_ledger"}
 
-    if v_clean in career_vibes or d_clean in career_domains:
+    if (all_vibes & career_vibes) or (all_domains & career_domains):
         return True
 
     if any("career" in t or "history" in t for t in targets):
@@ -812,15 +822,33 @@ _DOMAIN_INTENT_MAP = {
 }
 
 
-def format_context_intent(vibe: str, domain: str) -> str:
-    """[FEAT-678 / BKM-015] Formats terse, informing-only context intent for Brain's Stage 1 Gatekeeper."""
-    v_clean = str(vibe or "").strip().upper()
-    d_clean = str(domain or "").strip().lower()
-    parts = []
-    if v_clean in _VIBE_INTENT_MAP:
-        parts.append(_VIBE_INTENT_MAP[v_clean])
-    if d_clean in _DOMAIN_INTENT_MAP:
-        parts.append(_DOMAIN_INTENT_MAP[d_clean])
+def format_context_intent(
+    vibe: str,
+    domain: str,
+    vibes: list[str] | None = None,
+    domains: list[str] | None = None,
+) -> str:
+    """[FEAT-678 / FEAT-692 / BKM-015] Formats terse, informing-only context intent for Brain's Stage 1 Gatekeeper.
+    Supports additive multi-axis vibes/domains (identical to single-voter when unanimous)."""
+    ordered_vibes: list[str] = []
+    for raw_v in [vibe, *(vibes or [])]:
+        v_clean = str(raw_v or "").strip().upper()
+        if v_clean and v_clean not in ordered_vibes:
+            ordered_vibes.append(v_clean)
+
+    ordered_domains: list[str] = []
+    for raw_d in [domain, *(domains or [])]:
+        d_clean = str(raw_d or "").strip().lower()
+        if d_clean and d_clean not in ordered_domains:
+            ordered_domains.append(d_clean)
+
+    parts: list[str] = []
+    for v_clean in ordered_vibes:
+        if v_clean in _VIBE_INTENT_MAP and _VIBE_INTENT_MAP[v_clean] not in parts:
+            parts.append(_VIBE_INTENT_MAP[v_clean])
+    for d_clean in ordered_domains:
+        if d_clean in _DOMAIN_INTENT_MAP and _DOMAIN_INTENT_MAP[d_clean] not in parts:
+            parts.append(_DOMAIN_INTENT_MAP[d_clean])
     return " ".join(parts).strip()
 
 
@@ -1202,11 +1230,12 @@ class CognitiveHub:
         # [FEAT-484] Declarative Triage Policy Loader
         self.policy_loader = TriagePolicyLoader()
 
-        # [SPR-64_1 / FEAT-531] Speculative Triage Relay initialization with 2x timing
+        # [SPR-64_1 / FEAT-531 / FEAT-692] Speculative Triage Relay with ASAP Tri-Triage
         self.triage_relay = SpeculativeTriageRelay(
             broadcast_callback=self.broadcast,
             kender_fn=self._dispatch_kender_triage,
             vllm_fn=self._dispatch_vllm_triage,
+            extra_voters={"kender": self._dispatch_kender_4090_triage},
             t_warmed=0.20,
         )
 
@@ -1245,6 +1274,59 @@ class CognitiveHub:
         )
         text = res.content[0].text if hasattr(res, "content") and res.content else str(res)
         return self.bridge_signal_clean(text)
+
+    async def _dispatch_kender_4090_triage(self, query, context, triage_schema, request_id):
+        """[FEAT-692] Direct fast triage voter on Windows 4090 Kender gateway (:11435) for ASAP tri-triage.
+        Uses a 200ms TCP pre-check so an offline/sleeping Kender returns None immediately with zero stall."""
+        from logic.speculative_triage import _probe_tcp, _resolve_config_path
+
+        gw_host, gw_port = "127.0.0.1", 11435
+        model_id = "hf.co/unsloth/Qwen3.8-27B-GGUF:UD-Q3_K_XL"
+        try:
+            cfg_path = _resolve_config_path()
+            if cfg_path.exists():
+                k_cfg = json.loads(cfg_path.read_text(encoding="utf-8")).get("hosts", {}).get("KENDER", {})
+                gw_host = str(k_cfg.get("gateway_host") or gw_host)
+                gw_port = int(k_cfg.get("gateway_port") or gw_port)
+                model_id = str(k_cfg.get("default_model") or model_id)
+        except Exception:
+            pass
+
+        if not _probe_tcp(gw_host, gw_port, timeout=0.2):
+            return None
+
+        payload = {
+            "model": model_id,
+            "messages": [
+                {"role": "system", "content": context},
+                {"role": "user", "content": query},
+            ],
+            "temperature": 0.1,
+            "max_tokens": 256,
+            "response_format": triage_schema,
+            "think": False,
+            "enable_thinking": False,
+        }
+        try:
+            import aiohttp
+            async with aiohttp.ClientSession() as session:
+                async with session.post(
+                    f"http://{gw_host}:{gw_port}/v1/chat/completions",
+                    json=payload,
+                    timeout=aiohttp.ClientTimeout(total=12.0),
+                ) as resp:
+                    if resp.status != 200:
+                        return None
+                    data = await resp.json()
+                    text = (
+                        data.get("choices", [{}])[0]
+                        .get("message", {})
+                        .get("content", "")
+                    )
+                    return self.bridge_signal_clean(text)
+        except Exception as e:
+            logging.debug(f"[FEAT-692] Kender 4090 tri-triage voter skipped: {e}")
+            return None
 
     async def _dispatch_vllm_triage(self, query, context, triage_schema, request_id):
         """[SPR-64_1 / SPR-110] Dispatch triage directly to Local Unified Engine (Lab) with reasoning suppressed and soft token floor."""
@@ -2418,7 +2500,20 @@ class CognitiveHub:
                 "Deliver a playful, in-character 1-sentence quip that poses the likely options, "
                 "e.g., 'Are we checking our live GPU vitals right now, or looking back at old test logs?')"
             )
-        elif t_parsed.get("vibe") == "OPERATIONAL" and t_parsed.get("domain") in ("lab_internal", "exp_tlm", "telemetry"):
+        elif (
+            "OPERATIONAL"
+            in (
+                {str(t_parsed.get("vibe", "")).upper()}
+                | {str(v).upper() for v in (t_parsed.get("vibes") or [])}
+            )
+            and bool(
+                (
+                    {str(t_parsed.get("domain", "")).lower()}
+                    | {str(d).lower() for d in (t_parsed.get("domains") or [])}
+                )
+                & {"lab_internal", "exp_tlm", "telemetry"}
+            )
+        ):
             # [FEAT-679 / Story 108.33] Live MCP Operational Sensory Tool Hook
             self.current_interest = max(self.current_interest, 0.75)
             live_telemetry_chunk = "[TELEMETRY_UNAVAILABLE: SENSOR_TOOL_UNLINKED]"
@@ -2863,20 +2958,24 @@ class CognitiveHub:
                         "alert Brain rather than answering on his behalf (e.g. 'Brain, Jason is asking for you!')."
                     )
 
-                # Additive Layer 2: Domain/Era Guidance & JITC Bedrock (VIBE-020 Inclusive-OR)
+                # Additive Layer 2: Domain/Era Guidance & JITC Bedrock (VIBE-020 / FEAT-692 Inclusive-OR)
                 t_domain = str(triage_result.get("domain", "")).lower()
                 t_vibe = str(triage_result.get("vibe", "")).upper()
-                if should_inject_career_bedrock(t_vibe, t_domain, target_domains):
+                t_vibes = triage_result.get("vibes") or []
+                t_domains = triage_result.get("domains") or []
+                if should_inject_career_bedrock(t_vibe, t_domain, target_domains, vibes=t_vibes, domains=t_domains):
                     from nodes.loader import get_career_compass_bedrock
                     active_hyde_prompt += (
                         "\n[ERA_INDEXING_DIRECTIVE]: In 'search_terms', extract specific historical project names, "
                         "years (2005-2025), and system era markers to ground Brain's archive search.\n"
                         f"{get_career_compass_bedrock()}"
                     )
+                all_t_vibes = {t_vibe} | {str(v).upper() for v in t_vibes}
+                all_t_domains = {t_domain} | {str(d).lower() for d in t_domains}
                 if (
-                    t_domain in ("exp_tlm", "infra", "telemetry")
-                    or (t_domain == "lab_internal" and t_vibe in ("OPERATIONAL", "TECHNICAL", "FORENSIC"))
-                    or t_vibe in ("OPERATIONAL",)
+                    bool(all_t_domains & {"exp_tlm", "infra", "telemetry"})
+                    or ("lab_internal" in all_t_domains and bool(all_t_vibes & {"OPERATIONAL", "TECHNICAL", "FORENSIC"}))
+                    or "OPERATIONAL" in all_t_vibes
                 ):
                     active_hyde_prompt += (
                         "\n[TELEMETRY_INDEXING_DIRECTIVE]: In 'search_terms', extract hardware telemetry signals, "
@@ -3077,7 +3176,20 @@ class CognitiveHub:
             if isinstance(t_parsed, dict)
             else ""
         )
-        target_domains = t_parsed.get("target_domains", []) if isinstance(t_parsed, dict) else []
+        all_domains = []
+        for _d in [domain_val, *(t_parsed.get("domains", []) if isinstance(t_parsed, dict) else [])]:
+            _dc = str(_d or "").strip().lower()
+            if _dc and _dc not in all_domains:
+                all_domains.append(_dc)
+        all_vibes = []
+        for _v in [
+            t_parsed.get("vibe", "") if isinstance(t_parsed, dict) else "",
+            *(t_parsed.get("vibes", []) if isinstance(t_parsed, dict) else []),
+        ]:
+            _vc = str(_v or "").strip().upper()
+            if _vc and _vc not in all_vibes:
+                all_vibes.append(_vc)
+        target_domains = list(t_parsed.get("target_domains", []) if isinstance(t_parsed, dict) else [])
         search_required = bool(t_parsed.get("search_required", False)) if isinstance(t_parsed, dict) else False
         hyde, hyde_tier = await self.resolve_hyde_vector(
             turn, t_parsed, request_id=request_id
@@ -3086,11 +3198,20 @@ class CognitiveHub:
         if soft_cols:
             target_domains = soft_cols
             logging.info(f"[HUB] [SPR-117.8] Strong pre-triage semantic hint applied: domain=lab_internal -> {soft_cols} (dist={pre_triage.get('min_distance')})")
-        # [SPR-117.8 / BKM-015 / VIBE-020] Zero-RAG short-circuit strictly guards
-        # social/feedback/unclear; lab_internal flows naturally to Archive RAG + Brain Gatekeeper.
-        if domain_val in ("unclear", "feedback", "social") and not target_domains:
+        # [FEAT-692] On multi-axis edge turns (multiple distinct domains), compose unioned collections
+        if len(all_domains) > 1:
+            from logic.traversal_dispatcher import resolve_multi_axis_collections
+            multi_cols = resolve_multi_axis_collections(
+                vibes=all_vibes, domains=all_domains, target_domains=target_domains
+            )
+            if multi_cols:
+                target_domains = multi_cols
+        # [SPR-117.8 / FEAT-692 / BKM-015 / VIBE-020] Zero-RAG short-circuit strictly guards
+        # social/feedback/unclear when ALL resolved domains are zero-RAG and no target_domains exist.
+        _zero_rag_set = {"unclear", "feedback", "social"}
+        if all_domains and all(d in _zero_rag_set for d in all_domains) and not target_domains:
             return ""
-        if domain_val in ("unknown", "standard") and not target_domains and not search_required:
+        if all_domains and all(d in ("unknown", "standard") for d in all_domains) and not target_domains and not search_required:
             return ""
         # BKM-015: If judge-driven HyDE evaluated to empty string (casual / non-match), bypass ChromaDB
         if not hyde:
@@ -3474,13 +3595,21 @@ class CognitiveHub:
         t_tm_brain_start = time.perf_counter()
         t_data = triage or self.turn_thought_trace.get("triage", {}) or getattr(self, "last_triage", {}) or {}
         career_bedrock = ""
-        if should_inject_career_bedrock(t_data.get("vibe"), t_data.get("domain"), t_data.get("target_domains")):
+        if should_inject_career_bedrock(
+            t_data.get("vibe"),
+            t_data.get("domain"),
+            t_data.get("target_domains"),
+            vibes=t_data.get("vibes"),
+            domains=t_data.get("domains"),
+        ):
             from nodes.loader import get_career_compass_bedrock
             career_bedrock = get_career_compass_bedrock()
 
         vibe_val = str(t_data.get("vibe", "")).upper()
         domain_val = str(t_data.get("domain", "")).lower()
-        context_intent = format_context_intent(vibe_val, domain_val)
+        context_intent = format_context_intent(
+            vibe_val, domain_val, vibes=t_data.get("vibes"), domains=t_data.get("domains")
+        )
 
         stage1_prompt = build_two_mice_stage_prompt(
             1, user_query=query, context=rag_context, interest=interest, pinky_take=pinky_take, career_bedrock=career_bedrock, context_intent=context_intent, domain=domain_val
@@ -3669,7 +3798,13 @@ class CognitiveHub:
         effective_pinky_take = pinky_take or getattr(self, "_last_pinky_greeting", "")
         t_data = getattr(self, "turn_thought_trace", {}).get("triage", {}) or getattr(self, "last_triage", {}) or {}
         career_bedrock = ""
-        if should_inject_career_bedrock(vibe or t_data.get("vibe"), t_data.get("domain"), t_data.get("target_domains")):
+        if should_inject_career_bedrock(
+            vibe or t_data.get("vibe"),
+            t_data.get("domain"),
+            t_data.get("target_domains"),
+            vibes=t_data.get("vibes"),
+            domains=t_data.get("domains"),
+        ):
             from nodes.loader import get_career_compass_bedrock
             career_bedrock = get_career_compass_bedrock()
 

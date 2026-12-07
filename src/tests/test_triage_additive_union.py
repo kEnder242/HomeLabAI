@@ -71,7 +71,8 @@ def test_infrastructure_json_is_valid_and_contains_union_block():
         data = json.load(f)
     block = data["triage_additive_union"]
     assert block["enabled"] is True
-    assert block["grace_window_ms"] == 600
+    assert block["grace_window_ms"] == 2000
+    assert block["tri_triage"] is True
     # preferred_triage_engine stays immediately before the new block
     keys = list(data.keys())
     i = keys.index("triage_additive_union")
@@ -80,7 +81,7 @@ def test_infrastructure_json_is_valid_and_contains_union_block():
 
 def test_load_triage_union_config_defaults():
     cfg = _load_triage_union_config()
-    assert cfg == {"enabled": True, "grace_window_ms": 600}
+    assert cfg == {"enabled": True, "grace_window_ms": 2000, "tri_triage": True}
 
 
 # --------------------------------------------------------------------------- #
@@ -290,6 +291,135 @@ def test_relay_union_both_fail(monkeypatch):
         result, winner = await relay.relay("test", {}, {}, "req6")
         assert result is None
         assert winner is None
+    asyncio.run(_test())
+
+
+# --------------------------------------------------------------------------- #
+# [FEAT-692] Additive Multi-Axis vibes/domains & ASAP Tri-Triage
+# --------------------------------------------------------------------------- #
+def test_feat692_unanimous_voters_collapse_to_length_one():
+    """Matching voters produce length-1 vibes/domains with zero pile-up overhead."""
+    a = {**_make_triage("HISTORICAL"), "domain": "work_history", "target_domains": ["career_ledger"]}
+    b = {**_make_triage("HISTORICAL"), "domain": "work_history", "target_domains": ["career_ledger"]}
+    merged, winner = merge_triage_candidates([("vllm", a), ("deep_thought", b)])
+    assert winner == "deep_thought"
+    assert merged["vibes"] == ["HISTORICAL"]
+    assert merged["domains"] == ["work_history"]
+    assert merged["target_domains"] == ["career_ledger"]
+
+
+def test_feat692_edge_primer_composes_hybrid_vibes_and_domains():
+    """Hybrid primer (live telemetry + historical career) piles up both vibes and domains."""
+    from logic.cognitive_hub import format_context_intent, should_inject_career_bedrock
+    from logic.traversal_dispatcher import resolve_multi_axis_collections
+
+    vllm = {**_make_triage("OPERATIONAL", importance=0.8), "domain": "lab_internal", "target_domains": ["lab_internal"]}
+    air = {**_make_triage("HISTORICAL", importance=0.85), "domain": "work_history", "target_domains": ["career_ledger"]}
+    merged, winner = merge_triage_candidates([("vllm", vllm), ("deep_thought", air)])
+
+    assert winner == "deep_thought"
+    assert merged["vibe"] == "HISTORICAL"
+    assert merged["domain"] == "work_history"
+    assert merged["vibes"] == ["HISTORICAL", "OPERATIONAL"]
+    assert merged["domains"] == ["work_history", "lab_internal"]
+
+    # Downstream consumers compose BOTH perspectives cleanly
+    assert should_inject_career_bedrock(
+        "OPERATIONAL", "lab_internal", vibes=merged["vibes"], domains=merged["domains"]
+    ) is True
+    intent = format_context_intent(
+        merged["vibe"], merged["domain"], vibes=merged["vibes"], domains=merged["domains"]
+    )
+    assert "past work history" in intent
+    assert "live physical hardware state" in intent
+    assert "career journey" in intent
+    assert "active homelab itself" in intent
+
+    cols = resolve_multi_axis_collections(vibes=merged["vibes"], domains=merged["domains"])
+    assert "career_ledger" in cols
+    assert "behavioral_dna" in cols
+    assert "lab_infrastructure" in cols
+
+
+def test_feat692_low_signal_noise_suppressed_unless_unanimous():
+    """social/unclear does not pollute substantive domains, but unanimous social stays zero-RAG."""
+    # Split: substantive + low-signal -> low-signal filtered out
+    sub = {**_make_triage("HISTORICAL"), "domain": "work_history"}
+    low = {**_make_triage("CASUAL"), "domain": "social"}
+    merged, _ = merge_triage_candidates([("deep_thought", low), ("vllm", sub)])
+    assert merged["vibes"] == ["HISTORICAL"]
+    assert merged["domains"] == ["work_history"]
+    assert merged["vibe"] == "HISTORICAL"
+    assert merged["domain"] == "work_history"
+
+    # Unanimous social -> preserved strictly
+    s1 = {**_make_triage("CASUAL"), "domain": "social"}
+    s2 = {**_make_triage("CASUAL"), "domain": "social"}
+    merged_soc, _ = merge_triage_candidates([("deep_thought", s1), ("vllm", s2)])
+    assert merged_soc["vibes"] == ["CASUAL"]
+    assert merged_soc["domains"] == ["social"]
+
+
+def test_feat692_asap_tri_triage_three_voters_and_authority_order(monkeypatch):
+    """ASAP tri-triage launches vllm + kender + deep_thought at t=0 with deep_thought > kender > vllm."""
+    async def _test():
+        monkeypatch.setattr(
+            spec_mod,
+            "resolve_active_deep_thought_target",
+            lambda timeout=0.6: {"name": "M5_AIR", "host": "127.0.0.1", "port": 1},
+        )
+        monkeypatch.setattr(SpeculativeTriageRelay, "_maybe_rdna_hyde_bypass", lambda self, q: None)
+
+        async def vllm_fn(q, c, s, r):
+            await asyncio.sleep(0.01)
+            return {**_make_triage("OPERATIONAL", importance=0.7), "domain": "lab_internal", "target_domains": ["lab_infrastructure"]}
+
+        async def kender_fn(q, c, s, r):
+            await asyncio.sleep(0.03)
+            return {**_make_triage("TECHNICAL", importance=0.8), "domain": "lab_internal", "target_domains": ["behavioral_dna"]}
+
+        async def air_fn(q, c, s, r):
+            await asyncio.sleep(0.05)
+            return {**_make_triage("HISTORICAL", importance=0.9), "domain": "work_history", "target_domains": ["career_ledger"]}
+
+        relay = SpeculativeTriageRelay(
+            mock_broadcast,
+            deep_thought_fn=air_fn,
+            vllm_fn=vllm_fn,
+            extra_voters={"kender": kender_fn},
+            triage_union_enabled=True,
+            triage_union_grace_ms=250,
+            tri_triage_enabled=True,
+        )
+        result, winner = await relay.relay("hybrid query", {}, {}, "req-tri-1")
+        assert winner == "deep_thought"
+        assert result["triage_union_applied"] is True
+        assert set(result["triage_union_voters"]) == {"vllm", "kender", "deep_thought"}
+        assert result["vibes"] == ["HISTORICAL", "TECHNICAL", "OPERATIONAL"]
+        assert result["domains"] == ["work_history", "lab_internal"]
+        assert result["target_domains"] == ["lab_infrastructure", "behavioral_dna", "career_ledger"]
+
+        # When Air is cold (5s), Kender (rank 2) beats vllm (rank 1) within grace window without hanging!
+        async def slow_air(q, c, s, r):
+            await asyncio.sleep(5.0)
+            return {**_make_triage("HISTORICAL"), "domain": "work_history"}
+
+        relay_cold = SpeculativeTriageRelay(
+            mock_broadcast,
+            deep_thought_fn=slow_air,
+            vllm_fn=vllm_fn,
+            extra_voters={"kender": kender_fn},
+            triage_union_enabled=True,
+            triage_union_grace_ms=120,
+            tri_triage_enabled=True,
+        )
+        res2, win2 = await asyncio.wait_for(
+            relay_cold.relay("hybrid query", {}, {}, "req-tri-2"), timeout=0.6
+        )
+        assert win2 == "kender"
+        assert set(res2["triage_union_voters"]) == {"vllm", "kender"}
+        assert res2["vibes"] == ["TECHNICAL", "OPERATIONAL"]
+
     asyncio.run(_test())
 
 
