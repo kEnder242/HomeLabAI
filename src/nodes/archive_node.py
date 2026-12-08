@@ -727,22 +727,18 @@ def purge_candidate_exemplar(query: str, request_id: str = "", client=None) -> b
     if not query or len(query.strip()) < 5:
         return False
     try:
-        if client is None:
-            client = chroma_client
-        col = client.get_collection("rdna")
-        res = col.query(query_texts=[query[:300]], n_results=1)
-        dists = res.get("distances", [[]])[0]
-        ids = res.get("ids", [[]])[0]
-        if dists and ids and dists[0] <= 0.45:
-            doc_id = ids[0]
-            col.delete(ids=[doc_id])
-            logging.info(
-                f"[ARCHIVE] [FEAT-634] Purged RDNA candidate exemplar {doc_id} for query: {query[:60]!r}"
-            )
-            return True
+        from logic.rdna_flywheel import purge_rdna_entry
+
+        res = purge_rdna_entry(
+            query=query,
+            request_id=request_id,
+            client=client if client is not None else chroma_client,
+        )
+        logging.info(f"[ARCHIVE] [FEAT-634] Purged RDNA candidate exemplar for query: {query[:60]!r}")
+        return bool(res.get("purged", False))
     except Exception as e:
         logging.warning(f"[ARCHIVE] [FEAT-634] Failed to purge RDNA exemplar ({e})")
-    return False
+        return False
 
 
 def evaluate_rdna_promotion_candidate(query: str, response: str, request_id: str = "", client=None) -> dict:
@@ -750,24 +746,16 @@ def evaluate_rdna_promotion_candidate(query: str, response: str, request_id: str
     if not query or not response or len(query.strip()) < 5:
         return {"promoted": False, "reason": "empty_payload"}
     try:
-        if client is None:
-            client = chroma_client
-        col = client.get_or_create_collection("rdna")
-        doc_id = f"rdna_upvote_{int(time.time())}_{request_id[-6:] if request_id else 'user'}"
-        meta = {
-            "query": query[:300],
-            "title": query[:100],
-            "promoted_by": "human_upvote",
-            "timestamp": time.time(),
-            "request_id": request_id,
-        }
-        col.add(
-            ids=[doc_id],
-            documents=[f"Query: {query}\nResponse: {response[:1000]}"],
-            metadatas=[meta],
+        from logic.rdna_flywheel import promote_upvote_to_rdna
+
+        res = promote_upvote_to_rdna(
+            query=query,
+            response=response,
+            request_id=request_id,
+            client=client if client is not None else chroma_client,
         )
-        logging.info(f"[ARCHIVE] [FEAT-633] Promoted verified anchor to RDNA: {doc_id}")
-        return {"promoted": True, "id": doc_id}
+        logging.info(f"[ARCHIVE] [FEAT-633] Promoted verified anchor to RDNA")
+        return res if isinstance(res, dict) else {"promoted": False, "error": "non_dict_response"}
     except Exception as e:
         logging.warning(f"[ARCHIVE] [FEAT-633] Failed to promote RDNA candidate ({e})")
         return {"promoted": False, "error": str(e)}

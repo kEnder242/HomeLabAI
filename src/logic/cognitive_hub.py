@@ -4055,8 +4055,27 @@ class CognitiveHub:
                             _f.write(json.dumps(_stage_entry, ensure_ascii=False) + "\n")
                     except Exception as _e:
                         logging.error(
-                            f"[HUB] Wire truth stage ledger append failed: {_e}"
+                            f"[HUB] Wire truth stage ledger append failed: {_e}")
+
+                # [LOOP-003 / SPR-117.7] Non-blocking RDNA flywheel recurrence hook
+                try:
+                    from logic.rdna_flywheel import record_round_table_candidate
+
+                    asyncio.create_task(
+                        asyncio.to_thread(
+                            record_round_table_candidate,
+                            query=effective_query,
+                            strategic_response=strategic_response,
+                            focus_context=focus_context,
+                            critic_score=critic_res.score,
+                            slop_found=critic_res.slop_found,
+                            wire_truth=wire_truth,
+                            vibe=vibe,
+                            request_id=request_id,
                         )
+                    )
+                except Exception as _fw_err:
+                    logging.debug(f"[LOOP-003] Flywheel dispatch skipped: {_fw_err}")
         except Exception as e:
             logging.error(f"[HUB] Entailment audit critique failed: {e}")
 
