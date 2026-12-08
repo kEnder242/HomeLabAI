@@ -2684,38 +2684,69 @@ if __name__ == "__main__":
         sys.exit(0)
 
     if args.log_agy:
+        # Ensure HomeLabAI/src is importable regardless of CWD / PYTHONPATH
+        _homelab_src = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if _homelab_src not in sys.path:
+            sys.path.insert(0, _homelab_src)
+
         spr = args.sprint if args.sprint is not None else 102
         sty = args.story or f"{spr}.0"
         title = args.title or "AGY Primary Conductor Execution"
         tok_count = args.tokens or 0
         dur_s = args.duration or 60.0
+        tier_label = "[AGY:TAKEOVER]" if "TAKEOVER" in title.upper() else "[AGY:PRIMARY]"
+        session_tag = "AGY-PRIMARY"
+        model_label = "gemini-pro / antigravity"
+        tok_in = int(tok_count * 0.7)
+        tok_out = tok_count - tok_in
+        tok_cache = 0
+
+        if tok_count <= 0:
+            try:
+                from infra.backfill_agy_telemetry import mine_recent_agy_tokens
+
+                mined = mine_recent_agy_tokens(story_id=sty)
+                if mined.get("total", 0) > 0:
+                    tok_count = int(mined["total"])
+                    tok_in = int(mined["input"])
+                    tok_out = int(mined["output"])
+                    tok_cache = int(mined.get("cache_read", 0))
+                    model_label = mined.get("model") or model_label
+                    session_tag = "AGY-TRACE"
+            except Exception as me:
+                print(f"⚠️ Auto-mining transcript tokens skipped: {me}")
+
         tok_dict = {
             "conductor": tok_count,
             "l3": 0,
             "total": tok_count,
-            "input": int(tok_count * 0.7),
-            "output": int(tok_count * 0.3),
-            "cache": {"read": 0},
+            "input": tok_in,
+            "output": tok_out,
+            "cache": {"read": tok_cache},
         }
         _log_delegation_ledger(
             sprint_num=spr,
             story_num=sty,
             title=title,
             mode="agy",
-            tier="[AGY:PRIMARY]",
+            tier=tier_label,
             target_scope="CONDUCTOR",
-            session_id="AGY-PRIMARY",
+            session_id=session_tag,
             duration_s=dur_s,
             tokens=tok_dict,
             status="SUCCESS",
             attempts=1,
             verification_passed=True,
-            model_name="gemini-pro / antigravity",
+            model_name=model_label,
             live_gate_status="VERIFIED",
         )
-        print(f"✅ Logged [AGY:PRIMARY] story {sty} ({title}) to delegation_ledger.jsonl ({tok_count:,} tokens, {dur_s}s)")
+        print(
+            f"✅ Logged {tier_label} story {sty} ({title}) to delegation_ledger.jsonl "
+            f"({tok_count:,} tokens [src={session_tag}], {dur_s}s)"
+        )
         try:
             from infra.sprint_telemetry import export_web_telemetry
+
             export_web_telemetry()
             print("📡 Web telemetry exported to delegation_runs.json")
         except Exception as te:
