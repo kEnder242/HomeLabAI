@@ -771,10 +771,26 @@ class SpeculativeTriageRelay:
             client.heartbeat()
             col = client.get_collection("rdna")
             vec = list(model.embed([query.strip()]))[0].tolist()
-            res = col.query(query_embeddings=[vec], n_results=2, include=["distances"])
+            res = col.query(
+                query_embeddings=[vec],
+                n_results=10,
+                include=["distances", "metadatas"],
+            )
             dists = res["distances"][0]
-            if len(dists) >= 2:
-                return [float(dists[0]), float(dists[1])]
+            metas = (res.get("metadatas") or [[]])[0]
+            # [LOOP-003 / FEAT-583] Measure runner-up margin against the nearest DISTINCT rdna_id
+            # so sibling variants (_primary, _v1.._v4) of the same card reinforce rather than self-cancel.
+            best_per_card: list[float] = []
+            seen_cards: set[str] = set()
+            for idx, d in enumerate(dists):
+                meta = metas[idx] if idx < len(metas) and isinstance(metas[idx], dict) else {}
+                card_key = str(meta.get("rdna_id") or meta.get("target_dna_id") or f"idx_{idx}")
+                if card_key in seen_cards:
+                    continue
+                seen_cards.add(card_key)
+                best_per_card.append(float(d))
+                if len(best_per_card) >= 2:
+                    return best_per_card
         except Exception as e:
             logging.warning(f"[FEAT-583] RDNA top-2 probe failed: {e}")
         return None
