@@ -1006,6 +1006,17 @@ class FoyerRouter:
                 web.post("/attendant/shutdown", self.handle_remote_action),
                 web.get("/attendant/status", self.handle_status),
                 web.get("/attendant/version", self.handle_version),
+                # [FEAT-637] Single-home same-origin /attendant/ route aliases (FEAT-463 / Story 117.19)
+                web.get("/attendant/", self.handle_websocket),
+                web.get("/attendant/ws", self.handle_websocket),
+                web.get("/attendant/hub", self.handle_websocket),
+                web.get("/attendant/health", self.handle_health),
+                web.get("/attendant/logs", self.handle_logs),
+                web.get(
+                    "/attendant/sys_metrics", self.handle_sys_metrics
+                ),
+                web.get("/attendant/telemetry_kpi", self.handle_telemetry_kpi),
+                web.get("/attendant/benchmarks_kpi", self.handle_benchmarks_kpi),
                 # [FEAT-490] Fast Hot-Reload endpoint for resident Python nodes (VRAM preserved)
                 web.post("/reload_residents", self.handle_reload_residents),
                 web.post("/attendant/reload_residents", self.handle_reload_residents),
