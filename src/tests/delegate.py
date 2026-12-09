@@ -287,10 +287,168 @@ def _sig_term_handler(signum, frame):
 
 
 _CURRENT_DISPATCH_CONTEXT = {}
+_ORACLE_ESCALATION_TRIGGERED = False
+
+
+def _is_oracle_escalation_abort(api_err, oracle_file: str | None = None, max_age_s: float = 120.0) -> bool:
+    """[Story 117.27 / BKM-080] Detect whether an Aborted provider error was caused by a clean ask_oracle handback."""
+    if _ORACLE_ESCALATION_TRIGGERED:
+        return True
+    if not api_err:
+        return False
+    err_msg = api_err.get("data", {}).get("message", "") if isinstance(api_err, dict) else str(api_err)
+    if "aborted" not in str(err_msg).lower():
+        return False
+    req_path = oracle_file or os.path.expanduser("~/Dev_Lab/.jit_cache/oracle_request.json")
+    try:
+        if os.path.exists(req_path) and (time.time() - os.path.getmtime(req_path)) < max_age_s:
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _compute_session_activity_metric(msgs) -> tuple[int, int, int, int]:
+    """[Story 117.26 / BKM-060] Pure activity tuple (msg_count, part_count, text_chars, tool_progress) for dead-air detection."""
+    if not isinstance(msgs, list):
+        return (0, 0, 0, 0)
+    total_parts = 0
+    total_text_chars = 0
+    tool_progress = 0
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        parts = m.get("parts", [])
+        if not isinstance(parts, list):
+            continue
+        total_parts += len(parts)
+        for p in parts:
+            if not isinstance(p, dict):
+                continue
+            txt = p.get("text")
+            if isinstance(txt, str):
+                total_text_chars += len(txt)
+            if p.get("type") == "tool":
+                st = p.get("state")
+                if isinstance(st, dict):
+                    if st.get("status") in ("completed", "error"):
+                        tool_progress += 1
+                    out = st.get("output")
+                    if isinstance(out, str):
+                        tool_progress += len(out)
+    return (len(msgs), total_parts, total_text_chars, tool_progress)
+
+
+def _inspect_child_sessions(
+    rest_port: int,
+    parent_session_id: str,
+    child_activity_metrics: dict,
+    last_child_state: str,
+) -> tuple[bool, str, list[str], str | None]:
+    """[Story 117.26 / BKM-049 / BKM-060] Inspect active child sessions for REAL token/message progress.
+
+    Unlike the legacy unconditional reset, returns progressed=True ONLY when a child session is newly
+    discovered or its message/part/text/tool metric actually advances. Keeps child state tracking
+    independent of parent state to eliminate 3-second log spam.
+    """
+    progressed = False
+    new_child_state = last_child_state
+    active_child_ids: list[str] = []
+    transition_log: str | None = None
+
+    cs_req = urllib.request.Request(f"http://127.0.0.1:{rest_port}/session")
+    with urllib.request.urlopen(cs_req, timeout=1.5) as cs_resp:
+        all_sessions = json.loads(cs_resp.read().decode("utf-8"))
+
+    if not isinstance(all_sessions, list):
+        return (False, last_child_state, [], None)
+
+    for s_info in all_sessions:
+        if not isinstance(s_info, dict) or s_info.get("parentID") != parent_session_id:
+            continue
+        cid = s_info.get("id")
+        if not cid:
+            continue
+        active_child_ids.append(cid)
+
+        child_agent = s_info.get("agent", "subagent")
+        child_model = (s_info.get("model") or {}).get("providerID", "unknown") if isinstance(s_info.get("model"), dict) else "unknown"
+        child_title = s_info.get("title", "child task")
+        child_state = f"{child_agent} ({child_model}): {str(child_title)[:50]}"
+        if child_state != new_child_state:
+            new_child_state = child_state
+            transition_log = f"Child task active: [{child_state}]"
+
+        # Probe real progress inside child session messages
+        try:
+            cm_req = urllib.request.Request(
+                f"http://127.0.0.1:{rest_port}/session/{cid}/message"
+            )
+            with urllib.request.urlopen(cm_req, timeout=1.5) as cm_resp:
+                cmsgs = json.loads(cm_resp.read().decode("utf-8"))
+            metric = _compute_session_activity_metric(cmsgs)
+            prev_metric = child_activity_metrics.get(cid)
+            if prev_metric is None or metric != prev_metric:
+                child_activity_metrics[cid] = metric
+                progressed = True
+        except Exception:
+            # Never fake progress on a failed/hung child REST probe
+            pass
+
+    return (progressed, new_child_state, active_child_ids, transition_log)
+
+
+def _abort_session_tree(rest_port: int, parent_session_id: str, child_session_ids: list[str] | None = None) -> list[str]:
+    """[Story 117.26 / BKM-049 §2.3] Abort all active child sessions before aborting the parent session."""
+    aborted: list[str] = []
+    targets = list(child_session_ids or [])
+    if parent_session_id and parent_session_id not in targets:
+        targets.append(parent_session_id)
+    for sid in targets:
+        try:
+            abort_req = urllib.request.Request(
+                f"http://127.0.0.1:{rest_port}/session/{sid}/abort",
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            urllib.request.urlopen(abort_req, timeout=5.0)
+            aborted.append(sid)
+        except Exception:
+            pass
+    return aborted
+
+
+def resolve_dispatch_mode(
+    mode: str,
+    force_oracle: bool = False,
+    force_cloud: bool = False,
+    force_local: bool = False,
+) -> tuple[str, bool, bool]:
+    """[Story 117.27] Deterministically resolve (mode, local_only, cloud_only) without silent oracle downgrades.
+
+    - Explicit --mode oracle or --oracle ALWAYS takes precedence over --cloud/--cloud-only.
+    - Conflicting --local with --cloud, --oracle, --mode cloud, or --mode oracle raises ValueError.
+    """
+    if force_local and (force_cloud or force_oracle or mode in ("cloud", "oracle")):
+        raise ValueError(
+            f"Conflicting delegation mode flags: cannot combine --local with mode='{mode}', --cloud, or --oracle."
+        )
+    if force_oracle or mode == "oracle":
+        resolved_mode = "oracle"
+    elif force_cloud or mode == "cloud":
+        resolved_mode = "cloud"
+    elif force_local or mode == "local":
+        resolved_mode = "local"
+    else:
+        resolved_mode = mode
+    return (resolved_mode, resolved_mode == "local", resolved_mode in ("cloud", "oracle"))
 
 
 def _sig_oracle_handler(signum, frame):
     """[FEAT-656 / BKM-080] Immediate synchronous clean-kill on Atlas ask_oracle escalation."""
+    global _ACTIVE_SESSION_ID, _CURRENT_DISPATCH_CONTEXT, _ORACLE_ESCALATION_TRIGGERED
+    _ORACLE_ESCALATION_TRIGGERED = True
     cache_dir = os.path.expanduser("~/Dev_Lab/.jit_cache")
     req_file = os.path.join(cache_dir, "oracle_request.json")
     paused_file = os.path.join(cache_dir, "paused_session.json")
@@ -308,8 +466,8 @@ def _sig_oracle_handler(signum, frame):
         except Exception:
             pass
 
-    global _ACTIVE_SESSION_ID, _CURRENT_DISPATCH_CONTEXT
     ctx = _CURRENT_DISPATCH_CONTEXT or {}
+    fb_round = int(ctx.get("feedback_round", 1))
     paused_data = {
         "session_id": _ACTIVE_SESSION_ID,
         "story_num": ctx.get("story_num", "ORACLE"),
@@ -325,6 +483,7 @@ def _sig_oracle_handler(signum, frame):
         "local_only": ctx.get("local_only", True),
         "cloud_only": ctx.get("cloud_only", False),
         "profile": ctx.get("profile", "auto"),
+        "feedback_round": fb_round,
         "question": o_question,
         "hypothesis": o_hypo,
         "code_inspected": o_code,
@@ -339,12 +498,12 @@ def _sig_oracle_handler(signum, frame):
     log_step(
         paused_data.get("story_num", "ORACLE"),
         "ORACLE_CONSULTATION_REQUESTED",
-        f"Atlas escalated to Tier 1 Oracle (AGY): {o_question}",
+        f"Atlas escalated to Tier 1 Oracle (AGY) [Feedback Round {fb_round}/3]: {o_question}",
         severity="CRITICAL",
     )
     print("\n" + "=" * 80, flush=True)
     print(
-        f"🔮 [ORACLE CONSULTATION — DIRECT ATLAS ESCALATION ON STORY {paused_data.get('story_num', '')}]",
+        f"🔮 [ORACLE CONSULTATION — DIRECT ATLAS ESCALATION ON STORY {paused_data.get('story_num', '')} (Feedback Round {fb_round}/3)]",
         flush=True,
     )
     print("=" * 80, flush=True)
@@ -1181,7 +1340,7 @@ def _is_provider_reachable(provider_id: str) -> bool:
 
 
 def _run_bkm049_diagnostics(
-    story_num: int, attempt: int, reason: str = "", session_id: str | None = None
+    story_num: int, feedback_round: int, reason: str = "", session_id: str | None = None
 ) -> dict:
     """[BKM-049] Mandatory Three-Tier Diagnostic Probes between execution feedback rounds (Remediation Rounds).
     1. Server & Silicon State (Port 4097, Port 8002/8000, GPU/sockets)
@@ -1191,7 +1350,7 @@ def _run_bkm049_diagnostics(
     sid = session_id or _ACTIVE_SESSION_ID
     diag = {
         "story": story_num,
-        "attempt": attempt,
+        "feedback_round": feedback_round,
         "reason": reason,
         "session_id": sid,
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -1254,7 +1413,7 @@ def _run_bkm049_diagnostics(
         f" | Errors: {diag['session_errors'][:2]}" if diag["session_errors"] else ""
     )
     summary_str = (
-        f"[BKM-049 DIAGNOSTIC] Attempt {attempt} ({reason}): "
+        f"[BKM-049 DIAGNOSTIC] Feedback Round {feedback_round} ({reason}): "
         f"REST:4097={'UP' if diag['opencode_rest'] else 'DOWN'} | "
         f"M5:8002={'UP' if diag['m5_silicon'] else 'DOWN'} | "
         f"W4090:11434={'UP' if diag['w4090_silicon'] else 'DOWN'} | "
@@ -1282,11 +1441,11 @@ def _run_bkm049_diagnostics(
                 "-t",
                 "errors-resolved",
                 "-c",
-                f"BKM-049 Diagnostics for Story {story_num} (Attempt {attempt}, {reason}): {summary_str}",
+                f"BKM-049 Diagnostics for Story {story_num} (Feedback Round {feedback_round}, {reason}): {summary_str}",
                 "-i",
                 "medium",
                 "-k",
-                f"bkm049,diagnostics,retry,story-{story_num}",
+                f"bkm049,diagnostics,feedback-round,story-{story_num}",
             ],
             capture_output=True,
             text=True,
@@ -1447,8 +1606,7 @@ def delegate(
     sprint_num=50,
     target_dir=None,
     agent=None,
-    max_retries=3,
-    mode="execute",
+    mode="local",
     target_files=None,
     session_id=None,
     sprint_doc=None,
@@ -1456,8 +1614,9 @@ def delegate(
     cloud_only=False,
     profile="auto",
     feedback_prompt=None,
+    feedback_round=1,
 ):
-    """Dispatch a story specification to OpenAgent swarm via REST session attachment with 503 self-healing retry logic."""
+    """Dispatch a single-shot story specification to OpenAgent swarm via REST session attachment (BKM-049)."""
     import random
     import threading
 
@@ -1584,7 +1743,8 @@ def delegate(
     _target_display = target_files if target_files else reference_file
     live_gate_status = "UNSPECIFIED"
     live_gate_details = ""
-    global _CURRENT_DISPATCH_CONTEXT
+    global _CURRENT_DISPATCH_CONTEXT, _ORACLE_ESCALATION_TRIGGERED
+    _ORACLE_ESCALATION_TRIGGERED = False
     _CURRENT_DISPATCH_CONTEXT = {
         "story_num": str(story_num),
         "title": title,
@@ -1599,6 +1759,7 @@ def delegate(
         "local_only": local_only,
         "cloud_only": cloud_only,
         "profile": profile,
+        "feedback_round": int(feedback_round),
     }
     log_step(
         story_num,
@@ -2018,6 +2179,9 @@ In 1-2 brief sentences, state any blocker or ambiguity encountered during execut
     # Heartbeat loop while worker thread is active
     hb_tick = 0
     last_inspected_state = ""
+    last_child_state = ""
+    child_activity_metrics: dict[str, tuple[int, int, int, int]] = {}
+    active_child_ids: list[str] = []
     last_activity_time = time.time()
     last_activity_metric = None
     while worker.is_alive():
@@ -2043,15 +2207,7 @@ In 1-2 brief sentences, state any blocker or ambiguity encountered during execut
                 with urllib.request.urlopen(poll_req, timeout=2.0) as poll_resp:
                     msgs = json.loads(poll_resp.read().decode("utf-8"))
                     if msgs:
-                        total_parts = sum(len(m.get("parts", [])) for m in msgs if isinstance(m, dict))
-                        total_text_chars = sum(
-                            len(p.get("text", ""))
-                            for m in msgs
-                            if isinstance(m, dict)
-                            for p in m.get("parts", [])
-                            if isinstance(p, dict)
-                        )
-                        current_metric = (len(msgs), total_parts, total_text_chars)
+                        current_metric = _compute_session_activity_metric(msgs)
                         if current_metric != last_activity_metric:
                             last_activity_metric = current_metric
                             last_activity_time = time.time()
@@ -2070,7 +2226,8 @@ In 1-2 brief sentences, state any blocker or ambiguity encountered during execut
                                     cat = tinput.get("category", "")
                                     state_summary += f" category:{cat}"
                                 elif tname in ("ask_oracle", "clara_dna_ask_oracle", "clara-dna_ask_oracle"):
-                                    # [Story 100.19 / BKM-080] Oracle Escalation Intercept: Kill with feedback
+                                    # [Story 100.19 / Story 117.27 / BKM-080] Oracle Escalation Intercept: Kill with feedback
+                                    _ORACLE_ESCALATION_TRIGGERED = True
                                     o_input = tinput if isinstance(tinput, dict) else {}
                                     o_question = o_input.get("question", str(tinput))
                                     o_hypo = o_input.get("current_hypothesis", "")
@@ -2079,12 +2236,12 @@ In 1-2 brief sentences, state any blocker or ambiguity encountered during execut
                                     log_step(
                                         story_num,
                                         "ORACLE_CONSULTATION_REQUESTED",
-                                        f"Atlas escalated to Tier 1 Oracle (AGY): {o_question}",
+                                        f"Atlas escalated to Tier 1 Oracle (AGY) [Feedback Round {feedback_round}/3]: {o_question}",
                                         severity="CRITICAL",
                                     )
                                     print("\n" + "=" * 80, flush=True)
                                     print(
-                                        f"🔮 [ORACLE CONSULTATION — ATLAS ESCALATION ON STORY {story_num}]",
+                                        f"🔮 [ORACLE CONSULTATION — ATLAS ESCALATION ON STORY {story_num} (Feedback Round {feedback_round}/3)]",
                                         flush=True,
                                     )
                                     print("=" * 80, flush=True)
@@ -2119,6 +2276,7 @@ In 1-2 brief sentences, state any blocker or ambiguity encountered during execut
                                             "local_only": local_only,
                                             "cloud_only": cloud_only,
                                             "profile": profile,
+                                            "feedback_round": int(feedback_round),
                                             "question": o_question,
                                             "hypothesis": o_hypo,
                                             "code_inspected": o_code,
@@ -2201,26 +2359,18 @@ In 1-2 brief sentences, state any blocker or ambiguity encountered during execut
             except Exception:
                 pass
 
-            # [BKM-049 / BKM-060] Inspect child subagent sessions (e.g. Sisyphus-Junior on M5 Air)
+            # [Story 117.26 / BKM-049 / BKM-060] Inspect child subagent sessions for REAL progress
             try:
-                cs_req = urllib.request.Request(f"http://127.0.0.1:{OPENCODE_REST_PORT}/session")
-                with urllib.request.urlopen(cs_req, timeout=1.5) as cs_resp:
-                    all_sessions = json.loads(cs_resp.read().decode("utf-8"))
-                    for s_info in all_sessions:
-                        if s_info.get("parentID") == session_id:
-                            child_agent = s_info.get("agent", "subagent")
-                            child_model = s_info.get("model", {}).get("providerID", "unknown")
-                            child_title = s_info.get("title", "child task")
-                            child_state = f"{child_agent} ({child_model}): {child_title[:50]}"
-                            if child_state != last_inspected_state:
-                                last_inspected_state = child_state
-                                log_step(
-                                    story_num,
-                                    "LIVE_SWARM_STATE",
-                                    f"Child task active: [{child_state}]",
-                                )
-                            last_activity_time = time.time()
-                            break
+                child_progressed, last_child_state, active_child_ids, child_transition = _inspect_child_sessions(
+                    OPENCODE_REST_PORT,
+                    session_id,
+                    child_activity_metrics,
+                    last_child_state,
+                )
+                if child_transition:
+                    log_step(story_num, "LIVE_SWARM_STATE", child_transition)
+                if child_progressed:
+                    last_activity_time = time.time()
             except Exception:
                 pass
 
@@ -2257,19 +2407,10 @@ In 1-2 brief sentences, state any blocker or ambiguity encountered during execut
                     log_step(
                         story_num,
                         "DEAD_AIR_TIMEOUT",
-                        f"Execution stalled: zero token or message progress for {int(dead_air_seconds)}s (total elapsed {elapsed}s). Aborting session {session_id}.",
+                        f"Execution stalled: zero token or message progress for {int(dead_air_seconds)}s (total elapsed {elapsed}s). Aborting session {session_id} (children={active_child_ids}).",
                         severity="CRITICAL",
                     )
-                    try:
-                        abort_req = urllib.request.Request(
-                            f"http://127.0.0.1:{OPENCODE_REST_PORT}/session/{session_id}/abort",
-                            data=b"{}",
-                            headers={"Content-Type": "application/json"},
-                            method="POST",
-                        )
-                        urllib.request.urlopen(abort_req, timeout=5.0)
-                    except Exception:
-                        pass
+                    _abort_session_tree(OPENCODE_REST_PORT, session_id, active_child_ids)
                     post_exception = TimeoutError(
                         f"Dead-air inactivity watchdog triggered after {int(dead_air_seconds)}s without progress"
                     )
@@ -2346,6 +2487,11 @@ In 1-2 brief sentences, state any blocker or ambiguity encountered during execut
         full_text = "\n\n".join(t.strip() for t in text_parts if t.strip())
 
         if api_err and not full_text:
+            # [Story 117.27 / BKM-080] Suppress false API_ERROR ledger rows caused by clean ask_oracle aborts
+            if _is_oracle_escalation_abort(api_err):
+                if not _ORACLE_ESCALATION_TRIGGERED:
+                    _sig_oracle_handler(signal.SIGUSR1, None)
+                sys.exit(3)
             err_msg = api_err.get("data", {}).get("message") if isinstance(api_err, dict) else str(api_err)
             log_step(story_num, "API_ERROR_DETECTED", f"Provider API Error: {err_msg}", severity="CRITICAL")
             _log_delegation_ledger(
@@ -2633,13 +2779,8 @@ if __name__ == "__main__":
         help="Verification command line (optional)",
     )
     parser.add_argument("--dir", default=None, help="Target working directory")
-    parser.add_argument(
-        "--retries",
-        default=1,
-        type=int,
-        help=argparse.SUPPRESS,  # [BKM-049] Blind retries forbidden; dispatches are single-shot feedback loops
-    )
-    # Note: --agent flag removed per BKM-049/BKM-071; mode strictly determines entrypoint agent:
+    # Note: --retries and --agent flags removed per BKM-049/BKM-071 (Story 117.27);
+    # dispatches are strictly single-shot feedback rounds and mode strictly binds entrypoint agent:
     # local -> atlas, cloud -> sisyphus, oracle -> oracle.
     parser.add_argument(
         "--session-id",
@@ -2669,15 +2810,15 @@ if __name__ == "__main__":
         help="Context profile for contract-driven dynamic pointers (LAB-113): builder, editorial, or research",
     )
     args = parser.parse_args()
-    if args.force_oracle:
-        args.mode = "oracle"
-    elif args.force_cloud:
-        args.mode = "cloud"
-    elif args.force_local:
-        args.mode = "local"
-
-    local_only = args.mode == "local"
-    cloud_only = args.mode in ("cloud", "oracle")
+    try:
+        args.mode, local_only, cloud_only = resolve_dispatch_mode(
+            args.mode,
+            force_oracle=args.force_oracle,
+            force_cloud=args.force_cloud,
+            force_local=args.force_local,
+        )
+    except ValueError as mode_err:
+        parser.error(str(mode_err))
 
     if args.show_ledger:
         show_delegation_ledger(limit=30)
@@ -2794,8 +2935,9 @@ if __name__ == "__main__":
             f"Resume execution under AGENTS_L2.md. Inspect any remaining diff points, stage the surgical blueprint via jit_stage, and dispatch Layer 3 (Sisyphus-Junior) via task()."
         )
 
+        next_round = int(paused_data.get("feedback_round", 1)) + 1
         print("\n" + "=" * 80, flush=True)
-        print(f"🔮 [RESUMING SESSION {resume_sid} WITH ORACLE DIRECTIVE]", flush=True)
+        print(f"🔮 [RESUMING SESSION {resume_sid} WITH ORACLE DIRECTIVE — Feedback Round {next_round}/3]", flush=True)
         print("=" * 80, flush=True)
         print(f"DIRECTIVE: {feedback_text}", flush=True)
         print("=" * 80 + "\n", flush=True)
@@ -2816,6 +2958,7 @@ if __name__ == "__main__":
             cloud_only=paused_data.get("cloud_only", cloud_only),
             profile=paused_data.get("profile", args.profile),
             feedback_prompt=oracle_prompt,
+            feedback_round=next_round,
         )
         sys.exit(0)
 
