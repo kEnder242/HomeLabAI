@@ -683,8 +683,12 @@ class IgnitionManager:
                 merge_live_benchmarks(payload)
             except Exception:
                 pass
-            with open(STATUS_JSON, "w") as f:
+            tmp_status = STATUS_JSON + ".tmp"
+            with open(tmp_status, "w") as f:
                 json.dump(payload, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_status, STATUS_JSON)
 
             # [Task 6.2] Latency: Async status push
             def _push_update():
@@ -704,8 +708,8 @@ class IgnitionManager:
                 loop.run_in_executor(None, _push_update)
             else:
                 _push_update()
-        except Exception:
-            pass
+        except Exception as e:
+            logging.warning(f"[IGNITION] Failed to update status.json: {e}")
 
     async def stop_lab(self, reason="AFK", target_state="HIBERNATING"):
         """[Task 4.1] Stable Hibernation: Strict subprocess termination."""
@@ -779,6 +783,9 @@ class IgnitionManager:
             try:
                 if os.path.exists(QUEUE_FILE):
                     size = os.path.getsize(QUEUE_FILE)
+                    if size < last_pos:
+                        logging.info(f"[IGNITION] Queue file compacted/truncated ({size} < {last_pos}); resetting read offset to 0.")
+                        last_pos = 0
                     if size > last_pos:
                         with open(QUEUE_FILE, "r") as f:
                             f.seek(last_pos)
@@ -873,8 +880,8 @@ class IgnitionManager:
                                     )
 
                             last_pos = f.tell()
-            except Exception:
-                pass
+            except Exception as e:
+                logging.warning(f"[IGNITION] Queue watcher error: {e}")
             await asyncio.sleep(1)
 
     def get_foyer_clients_sync(self) -> int:

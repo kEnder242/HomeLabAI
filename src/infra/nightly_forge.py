@@ -1249,7 +1249,7 @@ def evaluate_nightly_accountability(telemetry_dict: dict, write_to_disk: bool = 
     if write_to_disk:
         output_dir = os.path.join(LAB_ROOT, "Portfolio_Dev", "field_notes", "data")
         os.makedirs(output_dir, exist_ok=True)
-        digest_path = os.path.join(output_dir, "daily_accountability_digest.json")
+        digest_path = os.path.join(output_dir, "nightly_forge_digest.json")
         try:
             tmp_path = digest_path + ".tmp"
             with open(tmp_path, "w") as f:
