@@ -414,17 +414,16 @@
     *   **System Config**: `/etc/cloudflared/config.yml`
     *   **User Config**: `/home/jallred/.cloudflared/config.yml`
     *   **Subdomain Ingress Mapping**:
-        *   `monitor.jason-lab.dev` ➔ `http://localhost:3000` (Grafana / Prometheus)
-        *   `code.jason-lab.dev` ➔ `http://localhost:8080` (code-server / IDE)
-        *   `notes.jason-lab.dev/attendant/` ➔ `http://localhost:8765` (Foyer REST API)
-        *   `notes.jason-lab.dev` ➔ `http://localhost:9001` (Field Notes Dashboard)
-        *   `acme.jason-lab.dev` ➔ `http://localhost:8765` (Intercom / Foyer WebSocket)
-        *   `pager.jason-lab.dev` ➔ `http://localhost:8765` / `:8501` (Neural Pager)
+        *   `monitor.jason-lab.dev` ➔ `http://localhost:3000` (Grafana / Prometheus; protected by Zero Trust Access App `55dd5cb8-bda0-488a-953c-1ff21928b78c`)
+        *   `code.jason-lab.dev` ➔ `http://localhost:8080` (code-server / IDE; protected by Zero Trust Admin-Only Access App `973bd1b0-51f1-4155-b146-7b36eee6354f`)
+        *   `notes.jason-lab.dev/attendant/` ➔ `http://localhost:8765` (Foyer WebSocket `/attendant/ws` & REST/telemetry API; `[FEAT-463]`)
+        *   `notes.jason-lab.dev` ➔ `http://localhost:9001` (Field Notes Dashboard; protected by Zero Trust Access App `8a77121a-5cd3-4f3e-aaf0-4df2cd07cfe1`)
 
 2.  **API Identifiers & Key/Token Locations**:
     *   **Cloudflare Account ID**: `c58aa4580ff695cce2f611177d2173a5`
     *   **Zone ID (`jason-lab.dev`)**: `c560564464f6202dde62e8e67649f79c`
     *   **Notes Access App ID (`notes.jason-lab.dev`)**: `8a77121a-5cd3-4f3e-aaf0-4df2cd07cfe1` (Precedence 1 VIP Fast-Pass + Precedence 2 Doorbell Knock; Story 75.5)
+    *   **Monitor Access App ID (`monitor.jason-lab.dev`)**: `55dd5cb8-bda0-488a-953c-1ff21928b78c` (Mirrors `notes.jason-lab.dev` P1 VIP Fast-Pass + P2 Doorbell Knock; `same_site=none` for embedded Grafana iframes; Story 117.22)
     *   **Active Cloudflare REST API Token (Bearer)**: `/home/jallred/.secrets/cloudflare_token` (`chmod 0600`, `Gemini z87` token; overridable via `CLOUDFLARE_API_TOKEN` / `CF_API_TOKEN` env var).
         *   *Never use `Portfolio_Dev/monitor/secrets.json` for Cloudflare — that file is PagerDuty-only (`PAGERDUTY_ROUTING_KEY`).*
         *   *Other external token files in `/home/jallred/.secrets/` (all untracked): `cloudflare_token`, `bitbucket_token`, `hf_token` (see also `LAB-124` for `/home/jallred/.config/homelab/`).*
