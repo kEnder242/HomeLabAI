@@ -417,6 +417,7 @@
         *   `monitor.jason-lab.dev` ➔ `http://localhost:3000` (Grafana / Prometheus; protected by Zero Trust Access App `55dd5cb8-bda0-488a-953c-1ff21928b78c`)
         *   `code.jason-lab.dev` ➔ `http://localhost:8080` (code-server / IDE; protected by Zero Trust Admin-Only Access App `973bd1b0-51f1-4155-b146-7b36eee6354f`)
         *   `notes.jason-lab.dev/attendant/` ➔ `http://localhost:8765` (Foyer WebSocket `/attendant/ws` & REST/telemetry API; `[FEAT-463]`)
+        *   `notes.jason-lab.dev/grafana/` ➔ `http://localhost:3000` (Same-origin Grafana subpath `GF_SERVER_SERVE_FROM_SUB_PATH=true` for Zero-Trust-safe iframes without cross-site `X-Frame-Options: DENY`)
         *   `notes.jason-lab.dev` ➔ `http://localhost:9001` (Field Notes Dashboard; protected by Zero Trust Access App `8a77121a-5cd3-4f3e-aaf0-4df2cd07cfe1`)
 
 2.  **API Identifiers & Key/Token Locations**:
