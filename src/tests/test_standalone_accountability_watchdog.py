@@ -3,6 +3,7 @@
 # [FEAT-619 / BKM-066] Unit Tests for Standalone Morning Accountability Watchdog
 import json
 import os
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -12,6 +13,7 @@ from infra.standalone_accountability_watchdog import (
     check_arc_b580_rebar,
     check_foyer_and_vram,
     check_gpu_power_clamp,
+    check_lora_training,
     check_nightly_forge_liveness,
     check_sanitization_tripwire,
     check_stale_locks,
@@ -169,31 +171,42 @@ def test_swap_telemetry(tmp_path):
 
 
 def test_subconscious_dreaming_freshness(tmp_path):
-    """STORY 105.8: stale gems (>30h) fail, fresh gems (<30h) pass, empty gems fail."""
-    import time
-
+    """[Story 117.31 / SPR_117_0 G2] Dual-file dreaming contract: BOTH a fresh valid
+    nightly_dialogue.json (WYWO_MORNING_BRIEFING, not aborted) AND non-empty gems required."""
+    dialogue_path = tmp_path / "nightly_dialogue.json"
     gems_path = tmp_path / "latest_synthesis_gems.json"
 
-    # Case 1: Fresh gems (<30h, default mtime=now) -> pass
+    def write_fresh_dialogue():
+        dialogue_path.write_text(json.dumps({
+            "type": "WYWO_MORNING_BRIEFING",
+            "loop_id": "LOOP-006",
+            "message": "all quiet",
+        }))
+
+    # Case 1: Fresh valid dialogue + non-empty gems -> pass
+    write_fresh_dialogue()
     gems_path.write_text(json.dumps({"gems": [{"id": "g1"}, {"id": "g2"}]}))
     with patch("infra.standalone_accountability_watchdog.OUTPUT_DIR", tmp_path):
         res = check_subconscious_dreaming()
         assert res["passed"] is True
         assert res["count"] == 2
 
-    # Case 2: Stale gems (>30h) -> fail
-    old = time.time() - 110000  # ~30.5h ago
-    os.utime(gems_path, (old, old))
+    # Case 2: Stale dialogue (>24.5h) + fresh gems -> fail, STALE detail
+    write_fresh_dialogue()
+    old = time.time() - int(25 * 3600)  # 25h ago
+    os.utime(dialogue_path, (old, old))
     with patch("infra.standalone_accountability_watchdog.OUTPUT_DIR", tmp_path):
         res = check_subconscious_dreaming()
         assert res["passed"] is False
-        assert "Stale" in res["detail"]
+        assert "STALE" in res["detail"]
 
-    # Case 3: Empty gems -> fail
+    # Case 3: Fresh dialogue + empty gems -> fail, Gems empty
+    write_fresh_dialogue()
     gems_path.write_text(json.dumps({"gems": []}))
     with patch("infra.standalone_accountability_watchdog.OUTPUT_DIR", tmp_path):
         res = check_subconscious_dreaming()
         assert res["passed"] is False
+        assert "Gems empty" in res["detail"]
         assert res["count"] == 0
 
 
@@ -339,6 +352,84 @@ def test_morning_probe_nonzero_exit_falls_back_to_stdout_when_not_json():
     assert res["passed"] is False
     assert "WebSocket handshake refused" in res["detail"]
     assert "empty output" not in res["detail"]
+
+
+def test_dreaming_aborted_nightly_dialogue_must_fail(tmp_path):
+    """[Story 117.31 / SPR_117_0 G2] A fresh but ABORT-stamped nightly_dialogue.json MUST fail."""
+    dialogue_path = tmp_path / "nightly_dialogue.json"
+    gems_path = tmp_path / "latest_synthesis_gems.json"
+    dialogue_path.write_text(json.dumps({
+        "type": "WYWO_MORNING_BRIEFING",
+        "status": "ABORT",
+        "message": "ABORT: silicon rebar refused",
+    }))
+    gems_path.write_text(json.dumps({"gems": [{"id": "g1"}]}))
+    with patch("infra.standalone_accountability_watchdog.OUTPUT_DIR", tmp_path):
+        res = check_subconscious_dreaming()
+    assert res["passed"] is False
+    assert "ABORTED" in res["detail"]
+
+
+def test_forge_pre_0200_completion_must_fail(tmp_path):
+    """[Story 117.31 / SPR_117_0 G3] A COMPLETED forge run whose last_completed_timestamp
+    predates the most recent local 02:00 MUST be flagged STALE (pre-02:00)."""
+    forge_state = tmp_path / "nightly_forge_state.json"
+    stale_ts = time.time() - 30 * 3600  # 30h ago: predates most recent 02:00 in any timezone
+    forge_state.write_text(json.dumps({
+        "status": "COMPLETED",
+        "winner_pid": os.getpid(),
+        "last_completed_timestamp": stale_ts,
+    }))
+    with patch("infra.standalone_accountability_watchdog.NIGHTLY_FORGE_STATE", forge_state):
+        res = check_nightly_forge_liveness()
+    assert res["passed"] is False
+    assert "STALE (pre-02:00)" in res["detail"]
+
+
+def test_swap_over_80pct_must_fail(tmp_path):
+    """[Story 117.31 / SPR_117_0 G6] Swap utilization >80% MUST fail with HIGH SWAP detail."""
+    from infra.standalone_accountability_watchdog import check_swap_pressure
+    peak_file = tmp_path / "memory.swap.peak"
+    curr_file = tmp_path / "memory.swap.current"
+    max_file = tmp_path / "memory.swap.max"
+    peak_file.write_text("104857600\n")   # 100 MB
+    curr_file.write_text("85196800\n")    # 85 MB -> 85% utilization
+    max_file.write_text("104857600\n")    # 100 MB
+    with patch("infra.standalone_accountability_watchdog.CGROUP_SWAP_PEAK", peak_file), \
+         patch("infra.standalone_accountability_watchdog.CGROUP_SWAP_CURRENT", curr_file), \
+         patch("infra.standalone_accountability_watchdog.CGROUP_SWAP_MAX", max_file):
+        res = check_swap_pressure()
+    assert res["passed"] is False
+    assert "HIGH SWAP" in res["detail"]
+    assert res["swap_utilization_pct"] > 80.0
+
+
+def test_malformed_sanitization_ledger_must_fail(tmp_path):
+    """[Story 117.31 / SPR_117_0 G7] A malformed JSON line in the escape ledger MUST fail."""
+    from infra.standalone_accountability_watchdog import check_sanitization_tripwire
+    ledger = tmp_path / "sanitization_escape_ledger.jsonl"
+    valid = json.dumps({"timestamp": "2020-01-01T00:00:00Z", "field": "x", "matched_rules": []})
+    ledger.write_text(valid + "\n{not valid json\n")
+    with patch("infra.standalone_accountability_watchdog.OUTPUT_DIR", tmp_path):
+        res = check_sanitization_tripwire()
+    assert res["passed"] is False
+    assert "Corrupted entry in sanitization_escape_ledger.jsonl" in res["detail"]
+
+
+def test_stale_enabled_lora_must_fail(tmp_path):
+    """[Story 117.31 / SPR_117_0] An enabled LoRA run whose completion is >=25h old MUST fail."""
+    lora_state = tmp_path / "nightly_lora_training_state.json"
+    infra_cfg = tmp_path / "infrastructure.json"
+    infra_cfg.write_text(json.dumps({"forge": {"lora_training_enabled": True}}))
+    lora_state.write_text(json.dumps({
+        "status": "COMPLETED",
+        "last_completed_timestamp": time.time() - 30 * 3600,  # 30h ago
+    }))
+    with patch("infra.standalone_accountability_watchdog.NIGHTLY_LORA_STATE", lora_state), \
+         patch("infra.standalone_accountability_watchdog.CONFIG_DIR", tmp_path):
+        res = check_lora_training()
+    assert res["passed"] is False
+    assert "STALE" in res["detail"]
 
 
 

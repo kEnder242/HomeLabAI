@@ -61,7 +61,7 @@ except ImportError:
         from src.infra.pager_relay import trigger_pager
     except ImportError:
         def trigger_pager(message, severity="INFO", source="System"):
-            pass
+            logger.error("[PAGER_STUB] Pager relay unavailable; dropped alert: %s", message)
 
 
 def load_thresholds():
@@ -314,13 +314,42 @@ def check_nightly_forge_liveness():
 
         last_ts = state.get("last_completed_timestamp", 0)
         age_hours = (time.time() - last_ts) / 3600.0 if last_ts else 999.0
-        
-        # [FEAT-619 / Story 106.2] Allow completed DEGRADED forge run to pass liveness check
-        passed = (status in ("COMPLETED", "DEGRADED")) and (age_hours < 26.0)
+
+        # [Story 117.31 / SPR_117_0 G3] Calendar-anchor against most recent local 02:00 (America/Los_Angeles).
+        try:
+            tz = datetime.timezone(datetime.timezone.utc)
+        except Exception:
+            tz = None
+        try:
+            from zoneinfo import ZoneInfo
+            tz = ZoneInfo("America/Los_Angeles")
+        except Exception:
+            tz = datetime.datetime.now().astimezone().tzinfo
+        now_local = datetime.datetime.now(tz)
+        if now_local.hour >= 2:
+            anchor_local = now_local.replace(hour=2, minute=0, second=0, microsecond=0)
+        else:
+            anchor_local = (now_local - datetime.timedelta(days=1)).replace(hour=2, minute=0, second=0, microsecond=0)
+        last_0200_ts = anchor_local.timestamp()
+
+        # [FEAT-619 / Story 106.2] Allow completed DEGRADED forge run to pass liveness check,
+        # anchored to the most recent 02:00 so a pre-02:00 completion is flagged STALE.
+        if status not in ("COMPLETED", "DEGRADED"):
+            passed = False
+            detail = f"Status: {status} (Age: {age_hours:.1f}h)" if status != "CRASHED" else f"Status: CRASHED (DEAD PID {winner_pid})"
+        elif last_ts is None or last_ts < last_0200_ts:
+            passed = False
+            detail = f"STALE (pre-02:00): last completion predates most recent 02:00 (Age: {age_hours:.1f}h)"
+        elif age_hours >= 24.5:
+            passed = False
+            detail = f"STALE (age {age_hours:.1f}h >= 24.5h window)"
+        else:
+            passed = True
+            detail = f"Status: {status} (Age: {age_hours:.1f}h, anchored to {anchor_local:%Y-%m-%d 02:00 %Z})"
         return {
             "name": "Nightly Forge Orchestration",
             "passed": passed,
-            "detail": f"Status: {status} (Age: {age_hours:.1f}h)" if status != "CRASHED" else f"Status: CRASHED (DEAD PID {winner_pid})",
+            "detail": detail,
             "status": status,
             "age_hours": round(age_hours, 1)
         }
@@ -364,10 +393,27 @@ def check_lora_training():
             }
 
         passed = status in ("COMPLETED", "SUCCESS")
+        if passed:
+            # [Story 117.31 / SPR_117_0] Enabled LoRA must be fresh: last_completed_timestamp
+            # (fallback to state-file mtime) younger than 25.0 hours.
+            last_ts = state.get("last_completed_timestamp")
+            if not last_ts:
+                try:
+                    last_ts = os.path.getmtime(str(NIGHTLY_LORA_STATE))
+                except Exception:
+                    last_ts = None
+            lora_age_hours = (time.time() - last_ts) / 3600.0 if last_ts else None
+            if lora_age_hours is not None and lora_age_hours >= 25.0:
+                passed = False
+                detail = f"STALE (age {lora_age_hours:.1f}h >= 25.0h): Status: {status}"
+            else:
+                detail = f"Status: {status} (Age: {lora_age_hours:.1f}h)" if lora_age_hours is not None else f"Status: {status}"
+        else:
+            detail = f"Status: {status}"
         return {
             "name": "LoRA Fine-Tuning Multi-Adapter Pass",
             "passed": passed,
-            "detail": f"Status: {status}",
+            "detail": detail,
             "status": status
         }
     except Exception as e:
@@ -380,42 +426,67 @@ def check_lora_training():
 
 
 def check_subconscious_dreaming():
-    """Check 6: Accountable Subconscious Dreaming & Gem Refinement."""
+    """Check 6: Accountable Subconscious Dreaming & Gem Refinement.
+
+    [Story 117.31 / SPR_117_0 G2] Requires BOTH a fresh, valid, non-aborted
+    nightly_dialogue.json (WYWO_MORNING_BRIEFING) AND non-empty
+    latest_synthesis_gems.json.
+    """
+    dialogue_path = OUTPUT_DIR / "nightly_dialogue.json"
     gems_path = OUTPUT_DIR / "latest_synthesis_gems.json"
+    STALE_WINDOW_SEC = int(24.5 * 3600)  # 24.5 hours
+    failures = []
+
+    # --- nightly_dialogue.json: exists, valid JSON dict, correct type, not aborted, fresh ---
+    if not dialogue_path.exists():
+        failures.append("nightly_dialogue.json MISSING")
+    else:
+        try:
+            dialogue = json.loads(dialogue_path.read_text(encoding="utf-8"))
+        except Exception as e:
+            dialogue = None
+            failures.append(f"nightly_dialogue.json parse error: {e}")
+        if dialogue is not None:
+            if not isinstance(dialogue, dict):
+                failures.append("nightly_dialogue.json is not a JSON object")
+            elif dialogue.get("type") != "WYWO_MORNING_BRIEFING":
+                failures.append(f"nightly_dialogue.json wrong type: {dialogue.get('type')!r}")
+            elif "ABORT" in str(dialogue).upper():
+                failures.append("nightly_dialogue.json ABORTED")
+            else:
+                try:
+                    age_d = time.time() - dialogue_path.stat().st_mtime
+                except Exception:
+                    age_d = float("inf")
+                if age_d > STALE_WINDOW_SEC:
+                    failures.append(f"nightly_dialogue.json STALE ({age_d/3600:.1f}h)")
+
+    # --- latest_synthesis_gems.json: exists and non-empty ---
     if not gems_path.exists():
-        return {
-            "name": "Accountable Subconscious Dreaming",
-            "passed": False,
-            "detail": "No gems file found",
-            "count": 0
-        }
-    try:
-        data = json.loads(gems_path.read_text(encoding="utf-8"))
-        gems = data if isinstance(data, list) else data.get("gems", [])
-        age = time.time() - gems_path.stat().st_mtime
-        STALE_WINDOW_SEC = 108000  # 30 hours
-        if len(gems) == 0:
-            passed = False
-            detail = "Gems empty"
-        elif age > STALE_WINDOW_SEC:
-            passed = False
-            detail = f"Stale: {age/3600:.1f}h (>30.0h stale window), {len(gems)} gems"
-        else:
-            passed = True
-            detail = f"Fresh: {age/3600:.1f}h, Active Gems: {len(gems)}"
-        return {
-            "name": "Accountable Subconscious Dreaming",
-            "passed": passed,
-            "detail": detail,
-            "count": len(gems)
-        }
-    except Exception as e:
-        return {
-            "name": "Accountable Subconscious Dreaming",
-            "passed": False,
-            "detail": f"Gems parse error: {e}",
-            "count": 0
-         }
+        failures.append("latest_synthesis_gems.json MISSING")
+    else:
+        try:
+            data = json.loads(gems_path.read_text(encoding="utf-8"))
+            gems = data if isinstance(data, list) else data.get("gems", [])
+        except Exception as e:
+            gems = None
+            failures.append(f"latest_synthesis_gems.json parse error: {e}")
+        if gems is not None and len(gems) == 0:
+            failures.append("Gems empty")
+
+    count = len(gems) if isinstance(gems, list) else 0
+    if failures:
+        detail = "; ".join(failures)
+        passed = False
+    else:
+        detail = f"Fresh: WYWO_MORNING_BRIEFING OK, Active Gems: {count}"
+        passed = True
+    return {
+        "name": "Accountable Subconscious Dreaming",
+        "passed": passed,
+        "detail": detail,
+        "count": count
+    }
 
 
 def check_sanitization_tripwire():
@@ -452,7 +523,13 @@ def check_sanitization_tripwire():
                                     "matched_rules": entry.get("matched_rules", []),
                                 })
                     except (json.JSONDecodeError, ValueError):
-                        pass
+                        # [Story 117.31 / SPR_117_0 G7] A malformed ledger line is a tripwire:
+                        # it may hide an escaped credential, so it MUST fail.
+                        return {
+                            "name": "Sanitization Escape Tripwire",
+                            "passed": False,
+                            "detail": "Corrupted entry in sanitization_escape_ledger.jsonl",
+                        }
         except Exception as e:
             logger.warning(f"Failed to read sanitization_escape_ledger: {e}")
             return {
@@ -541,10 +618,18 @@ def check_swap_pressure():
             "swap_utilization_pct": None
         }
     
+    # [Story 117.31 / SPR_117_0 G6] Explicit swap pressure threshold: >80% is a hard failure.
+    swap_passed = swap_utilization_pct <= 80.0
+    swap_detail = (
+        f"HIGH SWAP: {swap_utilization_pct:.1f}% > 80.0% threshold "
+        f"({swap_current:.0f}MB/{swap_peak:.0f}MB peak)"
+        if not swap_passed
+        else f"Swap: {swap_current:.0f}MB/{swap_peak:.0f}MB peak ({swap_utilization_pct:.1f}%)"
+    )
     return {
         "name": "Cgroup Swap Pressure Monitor",
-        "passed": True,
-        "detail": f"Swap: {swap_current:.0f}MB/{swap_peak:.0f}MB peak ({swap_utilization_pct:.1f}%)",
+        "passed": swap_passed,
+        "detail": swap_detail,
         "swap_peak_mb": round(swap_peak, 2),
         "swap_current_mb": round(swap_current, 2),
         "swap_utilization_pct": round(swap_utilization_pct, 2)
