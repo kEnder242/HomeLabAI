@@ -222,7 +222,7 @@
     *   **Remote Admin SSH**: `ssh jasons-air@192.168.1.46`.
 2.  **Active Software Stack & Ports**:
     *   **oMLX v0.8.5 Daemon (Loopback)**: `http://127.0.0.1:8000/v1` (`/Users/jallred/LLM/.venv-omlx-0.8.5/bin/omlx serve`, loopback-bound per oMLX 0.8.5 non-loopback `--api-key` policy).
-    *   **Headroom Proxy (LAN Gateway)**: `http://192.168.1.46:8002/v1` (`control_api.py` `0ff4cd0`, `affine8` 8-bit KV Cache, 128k context, dynamic model alias `default` → `Tess-4.5-26B-A3B-oQ3e`, rollback aliases `bonsai2`, `27b`; exposes `GET /metrics` + `last_telemetry`, `normalize_chat_payload()` defaulting legacy suppress flags & `response_format` to `reasoning_effort: "minimal"`, and `preserve_thinking` on `POST /thinking`).
+    *   **Headroom Proxy (LAN Gateway)**: `http://192.168.1.46:8002/v1` (`control_api.py` `c3e771a`, `affine8` 8-bit KV Cache, 128k context, dynamic model alias `default` → `Tess-4.5-26B-A3B-oQ3e`, rollback aliases `bonsai2`, `27b`; exposes `GET /metrics` + `last_telemetry`, `normalize_chat_payload()` defaulting legacy suppress flags, `response_format`, and `tools` requests to `reasoning_effort: "minimal"`, and `preserve_thinking` on `POST /thinking`).
     *   **Active Model**: `Tess-4.5-26B-A3B-oQ3e` (`migtissera/Tess-4.5-26B-A3B` text-only `oQ3e` MoE 3B-active in `12.2 GB` on disk / **`12.68 GB` resident RAM** with active **`incoai/Inkling-2-Mini-DFlash2` (`drafter: "dflash2"`)** — `0.24–0.25s` warm TTFT, `33–44 tok/s`, up to `95.6%` accept / `4.14 tok/cycle`; bundled DSpark MTP retained as instant `POST :8002/drafter` toggle).
     *   **Open-WebUI Dashboard**: `http://192.168.1.46:3000` (Port 3000 visual management UI).
 3.  **Paths & Environment Relaunch Recipes**:
