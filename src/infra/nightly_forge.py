@@ -1086,7 +1086,7 @@ def evaluate_nightly_accountability(telemetry_dict: dict, write_to_disk: bool = 
     """
     [FEAT-607 / LAB-110 / Story 88.4] Evaluates multi-stage nightly telemetry against
     lab_accountability_thresholds.json, detects 'The Green Lie' (zero-work exits),
-    and writes daily_accountability_digest.json.
+    and writes nightly_forge_digest.json.
     """
     threshold_path = os.path.join(
         HOMELAB_DIR, "config", "lab_accountability_thresholds.json"
@@ -1258,7 +1258,7 @@ def evaluate_nightly_accountability(telemetry_dict: dict, write_to_disk: bool = 
                 os.fsync(f.fileno())
             os.replace(tmp_path, digest_path)
             logger.info(
-                f"[ACCOUNTABILITY] Wrote authoritative digest to {digest_path} (Status: {overall_status})"
+                f"[ACCOUNTABILITY] Wrote forge digest to {digest_path} (Status: {overall_status})"
             )
         except Exception as e:
             logger.error(f"[ACCOUNTABILITY] Failed to write digest JSON: {e}")
@@ -1271,6 +1271,7 @@ def evaluate_nightly_accountability(telemetry_dict: dict, write_to_disk: bool = 
                 dialogue_payload = {
                     "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     "topic": "Nightly Accountability Sentinel",
+                    "type": "WYWO_MORNING_BRIEFING",
                     "content": f"🚨 **[NIGHTLY FORGE ABORT / {overall_status}]**\n\n**Checks Passed:** {digest['passed_checks']}/{digest['total_checks']}\n**Discrepancies:** {discrepancy_str}\n\n_Subconscious dreaming and downstream sweeps were halted to protect host and model state._"
                 }
                 tmp_dialogue = dialogue_path + ".tmp"

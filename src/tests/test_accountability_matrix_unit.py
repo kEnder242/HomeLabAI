@@ -179,3 +179,52 @@ def test_evaluate_nightly_accountability_quiescent_saturation_pass():
     assert len(digest["discrepancies"]) == 0
 
 
+def test_internal_debate_save_to_ledger_includes_wywo_type(tmp_path, monkeypatch):
+    """[Story 118.2] save_to_ledger stamps WYWO_MORNING_BRIEFING type into nightly_dialogue.json."""
+    import asyncio
+    import json
+    import os
+
+    from internal_debate import InternalDebate
+
+    def _expanduser_to_tmp(path: str) -> str:
+        return str(tmp_path) if path.startswith("~/") else path
+
+    monkeypatch.setattr(os.path, "expanduser", _expanduser_to_tmp)
+
+    debate = InternalDebate(None, None, None)
+    asyncio.run(debate.save_to_ledger("test summary"))
+
+    data = json.loads((tmp_path / "nightly_dialogue.json").read_text())
+    assert data["type"] == "WYWO_MORNING_BRIEFING"
+
+
+def test_refine_wisdom_is_m5_air_reachable_fast_fails(monkeypatch):
+    """[Story 118.2] is_m5_air_reachable returns False on OSError, True on live connection."""
+    import importlib.util
+    import socket
+    from pathlib import Path
+
+    lab_root = Path(__file__).resolve().parents[3]
+    refine_path = lab_root / "Portfolio_Dev" / "field_notes" / "refine_wisdom.py"
+    spec = importlib.util.spec_from_file_location("refine_wisdom", str(refine_path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def _raise_oserror(*args, **kwargs):
+        raise OSError("unreachable")
+
+    monkeypatch.setattr(socket, "create_connection", _raise_oserror)
+    assert mod.is_m5_air_reachable() is False
+
+    class _FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: _FakeConn())
+    assert mod.is_m5_air_reachable() is True
+
+

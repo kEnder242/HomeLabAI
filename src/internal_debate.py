@@ -96,6 +96,7 @@ class InternalDebate:
         event = {
             "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "topic": "Internal Debate",
+            "type": "WYWO_MORNING_BRIEFING",
             "content": summary,
         }
 
