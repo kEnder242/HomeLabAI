@@ -1719,8 +1719,12 @@ class FoyerRouter:
                 # [FEAT-671 / LOOP-005] Step-Trace Root Cause Attribution & Negative Exemplar
                 try:
                     turn_artifacts = payload.get("turn_artifacts")
-                    if not turn_artifacts and hasattr(self, "cognitive"):
-                        turn_artifacts = getattr(self.cognitive, "last_turn_artifacts", {})
+                    if turn_artifacts is None and hasattr(self, "cognitive"):
+                        if hasattr(self.cognitive, "get_turn_artifacts"):
+                            turn_artifacts = self.cognitive.get_turn_artifacts(record["request_id"])
+                        else:
+                            last = getattr(self.cognitive, "last_turn_artifacts", None)
+                            turn_artifacts = dict(last) if isinstance(last, dict) and last.get("request_id") == record["request_id"] else {}
 
                     attribution = {}
                     if hasattr(self, "cognitive") and hasattr(self.cognitive, "step_trace_attribution"):
@@ -5470,10 +5474,13 @@ class FoyerRouter:
                                 # [Story 112.30 / K1] Forward Brain's raw KEEP chunks + Deep Thought synthesis (fenced from casual)
                                 is_non_casual = not (str(u_domain).lower() in ("casual", "greeting"))
                                 if is_non_casual:
-                                    last_artifacts = getattr(getattr(self, "cognitive", None), "last_turn_artifacts", {}) or {}
-                                    raw_bedrock = ""
-                                    if last_artifacts.get("request_id") == request_id:
-                                        raw_bedrock = last_artifacts.get("bedrock_payload", "")
+                                    cog = getattr(self, "cognitive", None)
+                                    if cog is not None and hasattr(cog, "get_turn_artifacts"):
+                                        matched_artifacts = cog.get_turn_artifacts(request_id)
+                                    else:
+                                        last_artifacts = getattr(cog, "last_turn_artifacts", None) if cog is not None else {}
+                                        matched_artifacts = dict(last_artifacts) if isinstance(last_artifacts, dict) and last_artifacts.get("request_id") == request_id else {}
+                                    raw_bedrock = matched_artifacts.get("bedrock_payload", "") if matched_artifacts else ""
                                     if raw_bedrock:
                                         context_parts.append(f"RAW_KEEP_CHUNKS:\n{raw_bedrock[:6000]}")
                                     cited_ref = req_ctx.get("cited_references")

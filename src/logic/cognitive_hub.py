@@ -713,6 +713,9 @@ def filter_wywo_synthesis_gems(raw_gems: list) -> list:
     return surfaced
 
 
+NEGATIVE_EXEMPLARS_PATH = os.path.expanduser('~/Dev_Lab/Portfolio_Dev/field_notes/data/negative_exemplars.json')
+
+
 def record_negative_exemplar(
     query: str,
     defect_stage: str,
@@ -723,9 +726,7 @@ def record_negative_exemplar(
     output_path: str | None = None,
 ) -> dict:
     """[FEAT-671 / LOOP-005 / BKM-035] Append structured negative exemplar for offline DPO distillation."""
-    target_path = output_path or os.path.expanduser(
-        "~/Dev_Lab/Portfolio_Dev/field_notes/data/negative_exemplars.json"
-    )
+    target_path = output_path or NEGATIVE_EXEMPLARS_PATH
     os.makedirs(os.path.dirname(os.path.abspath(target_path)), exist_ok=True)
 
     data = {"version": "1.0", "updated_at": "", "exemplars": []}
@@ -1115,7 +1116,7 @@ class CognitiveHub:
         except Exception:
             self.boot_commit = "unknown"
         self.boot_timestamp = int(time.time())
-        from collections import defaultdict, deque
+        from collections import defaultdict, deque, OrderedDict
 
         self.residents = residents
         self.broadcast = broadcast_callback
@@ -1131,6 +1132,8 @@ class CognitiveHub:
 
         self.session_buffers = defaultdict(str)
         self.active_intent = None
+        self._turn_artifacts_cache = OrderedDict()
+        self._turn_artifacts_max_size = 20
         self.current_interest = 0.0
         self._boosted_interest = False
         self.current_topic = "INTERFACE"
@@ -4370,7 +4373,7 @@ class CognitiveHub:
         )
 
         # [FEAT-671 / LOOP-005] Cache turn artifacts for interactive step-trace attribution
-        self.last_turn_artifacts = {
+        self.cache_turn_artifacts(request_id, {
             "request_id": request_id,
             "query": query,
             "vibe": vibe_now,
@@ -4383,8 +4386,47 @@ class CognitiveHub:
             "dt_synthesis": dt_synthesis,
             "pinky_tldr": self.turn_thought_trace.get("pinky", ""),
             "audit": self.turn_thought_trace.get("audit", self.turn_thought_trace.get("critique", "")),
-        }
+        })
         return True
+
+    def cache_turn_artifacts(self, request_id: str, artifacts: dict) -> dict:
+        """[Story 118.6 / FEAT-671] Bounded LRU cache keyed by request_id (evicts oldest beyond max_size)."""
+        try:
+            max_size = int(getattr(self, '_turn_artifacts_max_size', 20))
+        except (TypeError, ValueError):
+            max_size = 20
+        entry = dict(artifacts)
+        req_key = str(request_id or entry.get('request_id') or '').strip()
+        if not req_key:
+            self.last_turn_artifacts = entry
+            return entry
+        cache = getattr(self, '_turn_artifacts_cache', None)
+        if cache is None:
+            from collections import OrderedDict
+            cache = OrderedDict()
+            self._turn_artifacts_cache = cache
+        entry['request_id'] = req_key
+        cache[req_key] = entry
+        cache.move_to_end(req_key)
+        while len(cache) > max(0, max_size):
+            cache.popitem(last=False)
+        self.last_turn_artifacts = entry
+        return entry
+
+    def get_turn_artifacts(self, request_id: str | None) -> dict:
+        """[Story 118.6 / FEAT-671] Exact request_id lookup in turn cache; falls back to last_turn_artifacts only on exact match."""
+        req_key = str(request_id or '').strip()
+        if not req_key:
+            return {}
+        cache = getattr(self, '_turn_artifacts_cache', None)
+        if cache:
+            cached = cache.get(req_key)
+            if cached is not None:
+                return dict(cached)
+        last = getattr(self, 'last_turn_artifacts', None)
+        if isinstance(last, dict) and last.get('request_id') == req_key:
+            return dict(last)
+        return {}
 
     def step_trace_attribution(
         self,
@@ -4400,7 +4442,10 @@ class CognitiveHub:
         - Check 3: Stage 3 False Drop (Brain Gatekeeper dropped relevant candidate chunks)
         - Check 4: Stage 2 Retrieval Gap (ChromaDB / situational RAG returned 0 chunks on technical query)
         """
-        artifacts = dict(turn_artifacts or getattr(self, "last_turn_artifacts", {}) or {})
+        if turn_artifacts is not None:
+            artifacts = dict(turn_artifacts)
+        else:
+            artifacts = dict(getattr(self, "last_turn_artifacts", {}) or {})
         eff_query = query or artifacts.get("query", "")
         feedback_lower = (user_feedback or "").lower()
 

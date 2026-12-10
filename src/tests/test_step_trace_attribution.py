@@ -8,6 +8,7 @@ import os
 import tempfile
 import time
 import pytest
+from collections import OrderedDict
 from unittest.mock import MagicMock, AsyncMock
 
 from logic.cognitive_hub import CognitiveHub, record_negative_exemplar
@@ -97,6 +98,65 @@ def test_step_trace_detects_stage1_triage_misclassification():
     assert "misclassified" in result["reason"].lower()
 
 
+def test_turn_artifacts_cache_exact_request_id_retrieval():
+    hub = CognitiveHub.__new__(CognitiveHub)
+    hub._turn_artifacts_cache = OrderedDict()
+    hub._turn_artifacts_max_size = 20
+    hub.last_turn_artifacts = {}
+    hub.cache_turn_artifacts("req-A", {"request_id": "req-A", "query": "first", "bedrock_payload": "BEDROCK_A"})
+    hub.cache_turn_artifacts("req-B", {"request_id": "req-B", "query": "second", "bedrock_payload": "BEDROCK_B"})
+    got = hub.get_turn_artifacts("req-A")
+    assert got["request_id"] == "req-A"
+    assert got["bedrock_payload"] == "BEDROCK_A"
+    assert got["query"] == "first"
+
+
+def test_turn_artifacts_cache_missing_id_returns_empty():
+    hub = CognitiveHub.__new__(CognitiveHub)
+    hub._turn_artifacts_cache = OrderedDict()
+    hub._turn_artifacts_max_size = 20
+    hub.last_turn_artifacts = {"request_id": "req-Z", "bedrock_payload": "LEAK_BEDROCK"}
+    assert hub.get_turn_artifacts("req-DOES-NOT-EXIST") == {}
+    assert hub.get_turn_artifacts(None) == {}
+
+
+def test_turn_artifacts_cache_bounded_eviction_and_lru_refresh():
+    hub = CognitiveHub.__new__(CognitiveHub)
+    hub._turn_artifacts_cache = OrderedDict()
+    hub._turn_artifacts_max_size = 3
+    hub.cache_turn_artifacts("req-1", {"request_id": "req-1"})
+    hub.cache_turn_artifacts("req-2", {"request_id": "req-2"})
+    hub.cache_turn_artifacts("req-3", {"request_id": "req-3"})
+    assert len(hub._turn_artifacts_cache) == 3
+    hub.cache_turn_artifacts("req-1", {"request_id": "req-1", "v2": True})
+    assert list(hub._turn_artifacts_cache.keys())[-1] == "req-1"
+    hub.cache_turn_artifacts("req-4", {"request_id": "req-4"})
+    assert len(hub._turn_artifacts_cache) == 3
+    assert "req-1" in hub._turn_artifacts_cache
+    assert "req-2" not in hub._turn_artifacts_cache
+
+
+def test_step_trace_empty_payload_uses_last_turn_artifacts_stage3():
+    hub = CognitiveHub.__new__(CognitiveHub)
+    hub._turn_artifacts_cache = OrderedDict()
+    hub._turn_artifacts_max_size = 20
+    hub.last_turn_artifacts = {
+        "request_id": "req-STAGE3",
+        "query": "package thermal limit?",
+        "candidate_count": 2,
+        "kept_ids": [],
+        "drop_ids": [1, 2],
+        "vibe": "TECHNICAL",
+        "bedrock_payload": "",
+        "dt_synthesis": "",
+        "pinky_tldr": "No matching lab notes found.",
+    }
+    result = hub.step_trace_attribution({})
+    assert result["defect_stage"] == "STAGE_5_VOICE_DRIFT"
+    assert result["confidence"] == 0.60
+    assert result["defect_stage"] != "STAGE_3_FALSE_DROP"
+
+
 def test_record_negative_exemplar_atomic_write():
     """record_negative_exemplar creates directory, appends entry, and updates timestamp atomically."""
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -117,3 +177,20 @@ def test_record_negative_exemplar_atomic_write():
         assert len(data["exemplars"]) == 1
         assert data["exemplars"][0]["request_id"] == "req-123"
         assert data["exemplars"][0]["defect_stage"] == "STAGE_4_HALLUCINATION"
+
+
+def test_turn_artifacts_cache_lazy_init_bare_instance():
+    """[Story 118.6 R2] Bare __new__ instance (no manual cache) + empty/None keys return {}."""
+    hub = CognitiveHub.__new__(CognitiveHub)
+    # No manual _turn_artifacts_cache - exercises lazy init path in cache_turn_artifacts
+    hub.cache_turn_artifacts("req-lazy", {"request_id": "req-lazy", "marker": "L1"})
+    got = hub.get_turn_artifacts("req-lazy")
+    assert got["request_id"] == "req-lazy"
+    assert got["marker"] == "L1"
+    # Empty string and None keys must return {} immediately (no None == None match)
+    hub.last_turn_artifacts = {"request_id": None, "marker": "SHOULD_NOT_LEAK"}
+    assert hub.get_turn_artifacts("") == {}
+    assert hub.get_turn_artifacts(None) == {}
+    # Caching with empty request_id must not raise and must not pollute the cache
+    hub.cache_turn_artifacts("", {"marker": "EMPTY_KEY"})
+    assert hub.get_turn_artifacts("") == {}
