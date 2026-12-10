@@ -24,7 +24,7 @@
   },
   "timeouts": {
     "round_table_deliberation_max_wait_sec": 150.0,
-    "watchdog_probe_subprocess_timeout_sec": 165.0,
+    "watchdog_probe_subprocess_timeout_sec": 200.0,
     "engine_warmup_timeout_sec": 90.0,
     "engine_reignition_probe_timeout_sec": 240.0,
     "node_vocal_probe_timeout_sec": 15.0,
@@ -38,5 +38,14 @@
     "max_history_turns": 10,
     "idle_timeout_seconds": 900.0
   },
-  "min_chromadb_vectors": 500
+  "min_chromadb_vectors": 500,
+  "maintenance_window": {
+    "starts_at": null,
+    "ends_at": null,
+    "reason": "",
+    "expected_offline_nodes": [],
+    "suppress_checks": [
+      "Synthetic Morning Round Table Probe"
+    ]
+  }
 }

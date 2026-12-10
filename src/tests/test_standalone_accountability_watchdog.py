@@ -432,4 +432,301 @@ def test_stale_enabled_lora_must_fail(tmp_path):
     assert "STALE" in res["detail"]
 
 
+# --- Sprint 118.0 (Story 118.1) Scheduled Maintenance Window & Oracle Polish Tests ---
+
+def test_maintenance_window_active_future_expired_and_malformed():
+    """[Story 118.1] get_active_maintenance_window handles active, future, expired, naive, inverted & malformed safely."""
+    import datetime
+    from infra.standalone_accountability_watchdog import get_active_maintenance_window
+
+    now = datetime.datetime(2026, 12, 15, 12, 0, 0, tzinfo=datetime.timezone(datetime.timedelta(hours=-8)))
+
+    active_cfg = {
+        "maintenance_window": {
+            "starts_at": "2026-12-13T18:00:00-08:00",
+            "ends_at": "2027-01-02T23:59:59-08:00",
+            "reason": "Holiday Travel",
+            "expected_offline_nodes": ["M5_AIR", "KENDER"],
+            "suppress_checks": ["Synthetic Morning Round Table Probe"],
+        }
+    }
+    res_active = get_active_maintenance_window(cfg=active_cfg, now=now)
+    assert res_active is not None
+    assert res_active["reason"] == "Holiday Travel"
+
+    # Future window -> None
+    future_now = datetime.datetime(2026, 12, 10, 9, 0, 0, tzinfo=datetime.timezone(datetime.timedelta(hours=-8)))
+    assert get_active_maintenance_window(cfg=active_cfg, now=future_now) is None
+
+    # Expired window -> None
+    expired_now = datetime.datetime(2027, 1, 3, 0, 0, 1, tzinfo=datetime.timezone(datetime.timedelta(hours=-8)))
+    assert get_active_maintenance_window(cfg=active_cfg, now=expired_now) is None
+
+    # Inverted window (ends <= starts) -> None
+    inverted_cfg = {
+        "maintenance_window": {
+            "starts_at": "2026-12-20T00:00:00-08:00",
+            "ends_at": "2026-12-15T00:00:00-08:00",
+        }
+    }
+    assert get_active_maintenance_window(cfg=inverted_cfg, now=now) is None
+
+    # Malformed timestamp -> fail-safe None (never raises)
+    bad_cfg = {
+        "maintenance_window": {
+            "starts_at": "not-an-iso-timestamp",
+            "ends_at": "2027-01-02T23:59:59-08:00",
+        }
+    }
+    assert get_active_maintenance_window(cfg=bad_cfg, now=now) is None
+
+    # Naive timestamps parsed in local tz without TypeError
+    naive_cfg = {
+        "maintenance_window": {
+            "starts_at": "2026-12-13T18:00:00",
+            "ends_at": "2027-01-02T23:59:59",
+            "reason": "Naive Window",
+        }
+    }
+    res_naive = get_active_maintenance_window(cfg=naive_cfg, now=datetime.datetime(2026, 12, 15, 12, 0, 0))
+    assert res_naive is not None
+    assert res_naive["reason"] == "Naive Window"
+
+
+def test_probe_remote_quorum_only_detection_and_pinning():
+    """[Story 118.1 / Oracle R6] Pin probe_round_table_accountability.py:442 fallback string & strict quorum gate."""
+    import infra.standalone_accountability_watchdog as wd
+
+    # Case 1: Exact probe L442 fallback error + healthy foyer ("OPERATIONAL" & "WAKING") -> remote_quorum_only=True
+    for foyer_state in ("OPERATIONAL", "WAKING"):
+        payload = {
+            "status": "DEGRADED",
+            "critic_score": 0.0,
+            "sovereign_quorum": False,
+            "foyer_state": foyer_state,
+            "greeting_latency_ms": 42,
+            "error": "Triage succeeded, but no genuine online judicial score was recorded",
+        }
+        mock_proc = MagicMock(returncode=2, stdout=json.dumps(payload), stderr="")
+        with patch("infra.standalone_accountability_watchdog.subprocess.run", return_value=mock_proc), \
+             patch("infra.standalone_accountability_watchdog.load_mo_expectation", return_value=None):
+            res = wd.check_morning_round_table(run_live=True)
+        assert res["passed"] is False
+        assert res["remote_quorum_only"] is True
+
+    # Case 2: Foyer OFFLINE -> NOT remote_quorum_only (must stay loud!)
+    payload_foyer_down = {
+        "status": "DEGRADED",
+        "critic_score": 0.0,
+        "sovereign_quorum": False,
+        "foyer_state": "OFFLINE",
+        "error": "Triage succeeded, but no genuine online judicial score was recorded",
+    }
+    mock_proc_down = MagicMock(returncode=1, stdout=json.dumps(payload_foyer_down), stderr="")
+    with patch("infra.standalone_accountability_watchdog.subprocess.run", return_value=mock_proc_down), \
+         patch("infra.standalone_accountability_watchdog.load_mo_expectation", return_value=None):
+        res_down = wd.check_morning_round_table(run_live=True)
+    assert res_down["passed"] is False
+    assert res_down["remote_quorum_only"] is False
+
+    # Case 3: Sovereign quorum OK but low critic score -> NOT remote_quorum_only
+    payload_low_score = {
+        "status": "DEGRADED",
+        "critic_score": 0.35,
+        "sovereign_quorum": True,
+        "foyer_state": "OPERATIONAL",
+        "error": "Critic below threshold",
+    }
+    mock_proc_low = MagicMock(returncode=2, stdout=json.dumps(payload_low_score), stderr="")
+    with patch("infra.standalone_accountability_watchdog.subprocess.run", return_value=mock_proc_low), \
+         patch("infra.standalone_accountability_watchdog.load_mo_expectation", return_value=None):
+        res_low = wd.check_morning_round_table(run_live=True)
+    assert res_low["passed"] is False
+    assert res_low["remote_quorum_only"] is False
+
+
+def test_audit_active_maintenance_suppresses_remote_quorum_probe_only(tmp_path):
+    """[Story 118.1] Active window + remote_quorum_only probe fail -> overall_status=MAINTENANCE, zero pager, ledger logged."""
+    import infra.standalone_accountability_watchdog as wd
+
+    active_mw = {
+        "starts_at": "2026-12-13T18:00:00-08:00",
+        "ends_at": "2027-01-02T23:59:59-08:00",
+        "reason": "Holiday Travel",
+        "expected_offline_nodes": ["M5_AIR", "KENDER"],
+        "suppress_checks": ["Synthetic Morning Round Table Probe"],
+    }
+    ok = lambda name: {"name": name, "passed": True, "detail": "OK"}
+    probe_fail = {
+        "name": "Synthetic Morning Round Table Probe",
+        "passed": False,
+        "detail": "Status: DEGRADED, Critic Score: 0.00 (exit 2; sovereign_quorum=False; Triage succeeded, but no genuine online judicial score was recorded)",
+        "critic_score": 0.0,
+        "remote_quorum_only": True,
+    }
+    with patch("infra.standalone_accountability_watchdog.OUTPUT_DIR", tmp_path), \
+         patch("infra.standalone_accountability_watchdog.get_active_maintenance_window", return_value=active_mw), \
+         patch("infra.standalone_accountability_watchdog.check_gpu_power_clamp", return_value=ok("GPU")), \
+         patch("infra.standalone_accountability_watchdog.check_foyer_and_vram", return_value=ok("Foyer")), \
+         patch("infra.standalone_accountability_watchdog.check_stale_locks", return_value=ok("Locks")), \
+         patch("infra.standalone_accountability_watchdog.check_nightly_forge_liveness", return_value={**ok("Forge"), "status": "COMPLETED"}), \
+         patch("infra.standalone_accountability_watchdog.check_lora_training", return_value=ok("LoRA")), \
+         patch("infra.standalone_accountability_watchdog.check_subconscious_dreaming", return_value=ok("Dream")), \
+         patch("infra.standalone_accountability_watchdog.check_sanitization_tripwire", return_value=ok("Sanit")), \
+         patch("infra.standalone_accountability_watchdog.check_morning_round_table", return_value=probe_fail), \
+         patch("infra.standalone_accountability_watchdog.check_swap_pressure", return_value={**ok("Swap"), "swap_utilization_pct": 12.0}), \
+         patch("infra.standalone_accountability_watchdog.check_arc_b580_rebar", return_value=ok("ReBAR")), \
+         patch("infra.standalone_accountability_watchdog.trigger_pager") as mock_pager:
+        digest = wd.audit_and_emit_digest(run_live_probe=True)
+
+    assert digest["overall_status"] == "MAINTENANCE"
+    assert digest["passed_checks"] == 9
+    assert digest["total_checks"] == 10
+    assert digest["discrepancies"] == []
+    assert len(digest["suppressed_discrepancies"]) == 1
+    assert "[MAINTENANCE SUPPRESSED]" in digest["suppressed_discrepancies"][0]
+    assert digest["maintenance_window"]["reason"] == "Holiday Travel"
+    mock_pager.assert_not_called()
+
+    # Verify accountability_ledger.jsonl carries maintenance metadata (Oracle R5)
+    ledger_lines = (tmp_path / wd.LEDGER_FILE).read_text(encoding="utf-8").strip().splitlines()
+    assert len(ledger_lines) == 1
+    ledger_entry = json.loads(ledger_lines[0])
+    assert ledger_entry["overall_status"] == "MAINTENANCE"
+    assert len(ledger_entry["suppressed_discrepancies"]) == 1
+    assert ledger_entry["maintenance_window"]["reason"] == "Holiday Travel"
+
+
+def test_audit_active_maintenance_never_suppresses_z87_failures(tmp_path):
+    """[Story 118.1 / Oracle R2] Unsuppressed z87 failure MUST stay DEGRADED/FAIL and page even during active maintenance."""
+    import infra.standalone_accountability_watchdog as wd
+
+    # Even if an operator puts a local z87 check name into suppress_checks, strict allowlist ignores it!
+    active_mw = {
+        "starts_at": "2026-12-13T18:00:00-08:00",
+        "ends_at": "2027-01-02T23:59:59-08:00",
+        "reason": "Holiday Travel",
+        "expected_offline_nodes": ["M5_AIR", "KENDER"],
+        "suppress_checks": [
+            "Synthetic Morning Round Table Probe",
+            "Subconscious Dreaming (Nightly Dialogue & Gems)",
+        ],
+    }
+    ok = lambda name: {"name": name, "passed": True, "detail": "OK"}
+    probe_fail = {
+        "name": "Synthetic Morning Round Table Probe",
+        "passed": False,
+        "detail": "Status: DEGRADED (sovereign_quorum=False)",
+        "critic_score": 0.0,
+        "remote_quorum_only": True,
+    }
+    dream_fail = {
+        "name": "Subconscious Dreaming (Nightly Dialogue & Gems)",
+        "passed": False,
+        "detail": "Nightly dialogue was ABORTED",
+    }
+    with patch("infra.standalone_accountability_watchdog.OUTPUT_DIR", tmp_path), \
+         patch("infra.standalone_accountability_watchdog.get_active_maintenance_window", return_value=active_mw), \
+         patch("infra.standalone_accountability_watchdog.check_gpu_power_clamp", return_value=ok("GPU")), \
+         patch("infra.standalone_accountability_watchdog.check_foyer_and_vram", return_value=ok("Foyer")), \
+         patch("infra.standalone_accountability_watchdog.check_stale_locks", return_value=ok("Locks")), \
+         patch("infra.standalone_accountability_watchdog.check_nightly_forge_liveness", return_value={**ok("Forge"), "status": "COMPLETED"}), \
+         patch("infra.standalone_accountability_watchdog.check_lora_training", return_value=ok("LoRA")), \
+         patch("infra.standalone_accountability_watchdog.check_subconscious_dreaming", return_value=dream_fail), \
+         patch("infra.standalone_accountability_watchdog.check_sanitization_tripwire", return_value=ok("Sanit")), \
+         patch("infra.standalone_accountability_watchdog.check_morning_round_table", return_value=probe_fail), \
+         patch("infra.standalone_accountability_watchdog.check_swap_pressure", return_value={**ok("Swap"), "swap_utilization_pct": None}), \
+         patch("infra.standalone_accountability_watchdog.check_arc_b580_rebar", return_value=ok("ReBAR")), \
+         patch("infra.standalone_accountability_watchdog.trigger_pager") as mock_pager:
+        digest = wd.audit_and_emit_digest(run_live_probe=True)
+
+    # Also verifies swap_utilization_pct=None doesn't crash audit_and_emit_digest!
+    assert digest["overall_status"] == "DEGRADED"
+    assert "Nightly dialogue was ABORTED" in digest["discrepancies"]
+    assert len(digest["suppressed_discrepancies"]) == 1
+    mock_pager.assert_called_once()
+
+
+def test_dreaming_narrowed_abort_scan_avoids_unrelated_keys(tmp_path):
+    """[Story 118.1 / Dropped C1] Unrelated JSON metadata containing 'abort' passes; 'ABORT' in content fails."""
+    dialogue_path = tmp_path / "nightly_dialogue.json"
+    gems_path = tmp_path / "latest_synthesis_gems.json"
+    gems_path.write_text(json.dumps({"gems": [{"id": "g1"}]}))
+
+    # Benign occurrence of 'abort' in unrelated metadata field -> PASS
+    dialogue_path.write_text(json.dumps({
+        "type": "WYWO_MORNING_BRIEFING",
+        "topic": "Hardware stability review",
+        "content": "All local silicon checks completed cleanly.",
+        "debug_notes": "Confirmed we did not abort the pipeline.",
+    }))
+    with patch("infra.standalone_accountability_watchdog.OUTPUT_DIR", tmp_path):
+        res_pass = check_subconscious_dreaming()
+    assert res_pass["passed"] is True
+
+    # Real ABORT in content field -> FAIL
+    dialogue_path.write_text(json.dumps({
+        "type": "WYWO_MORNING_BRIEFING",
+        "topic": "Hardware stability review",
+        "content": "ABORT: silicon offline",
+    }))
+    with patch("infra.standalone_accountability_watchdog.OUTPUT_DIR", tmp_path):
+        res_fail = check_subconscious_dreaming()
+    assert res_fail["passed"] is False
+    assert "ABORTED" in res_fail["detail"]
+
+
+def test_maintenance_window_cli_helpers_roundtrip(tmp_path):
+    """[Story 118.1] set_maintenance_window, describe_maintenance_window, clear_maintenance_window atomic roundtrip."""
+    import datetime
+    import pytest
+    from infra.standalone_accountability_watchdog import (
+        set_maintenance_window,
+        describe_maintenance_window,
+        clear_maintenance_window,
+    )
+
+    cfg_path = tmp_path / "lab_accountability_thresholds.json"
+    cfg_path.write_text(json.dumps({"power_clamp_watts": 250}))
+
+    # Set future window explicitly
+    mw = set_maintenance_window(
+        starts_at="2026-12-13T18:00:00-08:00",
+        ends_at="2027-01-02T23:59:59-08:00",
+        reason="Holiday Travel",
+        nodes=["M5_AIR", "KENDER"],
+        thresholds_path=cfg_path,
+    )
+    assert mw["reason"] == "Holiday Travel"
+    saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert saved["power_clamp_watts"] == 250  # Existing keys preserved
+
+    before = datetime.datetime(2026, 12, 10, 10, 0, 0, tzinfo=datetime.timezone(datetime.timedelta(hours=-8)))
+    during = datetime.datetime(2026, 12, 20, 10, 0, 0, tzinfo=datetime.timezone(datetime.timedelta(hours=-8)))
+    after = datetime.datetime(2027, 1, 5, 10, 0, 0, tzinfo=datetime.timezone(datetime.timedelta(hours=-8)))
+    assert describe_maintenance_window(cfg=saved, now=before)["state"] == "SCHEDULED"
+    assert describe_maintenance_window(cfg=saved, now=during)["state"] == "ACTIVE"
+    assert describe_maintenance_window(cfg=saved, now=after)["state"] == "EXPIRED"
+
+    # Set via --days relative to now
+    mw_days = set_maintenance_window(days=2.0, reason="Short trip", thresholds_path=cfg_path)
+    saved_days = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert describe_maintenance_window(cfg=saved_days)["state"] == "ACTIVE"
+    assert mw_days["reason"] == "Short trip"
+
+    # Reject inverted window
+    with pytest.raises(ValueError):
+        set_maintenance_window(
+            starts_at="2026-12-20T00:00:00-08:00",
+            ends_at="2026-12-19T00:00:00-08:00",
+            thresholds_path=cfg_path,
+        )
+
+    # Clear back to INACTIVE
+    clear_maintenance_window(thresholds_path=cfg_path)
+    cleared = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert describe_maintenance_window(cfg=cleared)["state"] == "INACTIVE"
+
+
+
 

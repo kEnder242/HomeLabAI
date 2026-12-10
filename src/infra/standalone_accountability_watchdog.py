@@ -74,6 +74,136 @@ def load_thresholds():
     return {}
 
 
+def _parse_iso_aware(value: str) -> datetime.datetime:
+    """Parse ISO-8601 string and attach local timezone if naive."""
+    dt = datetime.datetime.fromisoformat(value)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.datetime.now().astimezone().tzinfo)
+    return dt
+
+
+def get_active_maintenance_window(cfg: dict = None, now: datetime.datetime = None):
+    """[SPR-118.1 / BKM-062] Return the active maintenance_window dict if now is within
+    [starts_at, ends_at], else None. Fail-safe: malformed/missing/mixed timestamps return None."""
+    try:
+        thresholds = cfg if cfg is not None else load_thresholds()
+        mw = thresholds.get("maintenance_window")
+        if not isinstance(mw, dict):
+            return None
+        starts_raw = mw.get("starts_at")
+        ends_raw = mw.get("ends_at")
+        if not starts_raw or not ends_raw:
+            return None
+        starts_dt = _parse_iso_aware(str(starts_raw))
+        ends_dt = _parse_iso_aware(str(ends_raw))
+        if ends_dt <= starts_dt:
+            logger.warning(
+                "[MAINTENANCE_WINDOW] Ignoring invalid window where ends_at <= starts_at (%s <= %s)",
+                ends_raw,
+                starts_raw,
+            )
+            return None
+        now_dt = now if now is not None else datetime.datetime.now().astimezone()
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=datetime.datetime.now().astimezone().tzinfo)
+        if starts_dt <= now_dt <= ends_dt:
+            return dict(mw)
+        return None
+    except Exception as e:
+        logger.warning(f"[MAINTENANCE_WINDOW] Failed to evaluate maintenance_window (fail-safe disabled): {e}")
+        return None
+
+
+def _save_thresholds_atomic(cfg: dict, path: Path = None) -> None:
+    """Atomically write lab_accountability_thresholds.json via tmp + fsync + os.replace."""
+    target = path or THRESHOLDS_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_suffix(target.suffix + ".tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, target)
+
+
+def set_maintenance_window(
+    starts_at: str = None,
+    ends_at: str = None,
+    days: float = None,
+    reason: str = "",
+    nodes: list = None,
+    thresholds_path: Path = None,
+) -> dict:
+    """[SPR-118.1] Validate and atomically persist a time-bounded maintenance_window."""
+    target = thresholds_path or THRESHOLDS_PATH
+    cfg = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
+    now_local = datetime.datetime.now().astimezone()
+    start_dt = _parse_iso_aware(starts_at) if starts_at else now_local
+    if ends_at:
+        end_dt = _parse_iso_aware(ends_at)
+    elif days is not None:
+        end_dt = start_dt + datetime.timedelta(days=float(days))
+    else:
+        raise ValueError("Either ends_at or days must be provided")
+    if end_dt <= start_dt:
+        raise ValueError(f"ends_at ({end_dt.isoformat()}) must be after starts_at ({start_dt.isoformat()})")
+
+    mw = {
+        "starts_at": start_dt.isoformat(),
+        "ends_at": end_dt.isoformat(),
+        "reason": reason or "Scheduled maintenance",
+        "expected_offline_nodes": nodes if nodes is not None else ["M5_AIR", "KENDER"],
+        "suppress_checks": ["Synthetic Morning Round Table Probe"],
+    }
+    cfg["maintenance_window"] = mw
+    _save_thresholds_atomic(cfg, path=target)
+    return mw
+
+
+def clear_maintenance_window(thresholds_path: Path = None) -> dict:
+    """[SPR-118.1] Atomically clear maintenance_window back to inactive defaults."""
+    target = thresholds_path or THRESHOLDS_PATH
+    cfg = json.loads(target.read_text(encoding="utf-8")) if target.exists() else {}
+    mw = {
+        "starts_at": None,
+        "ends_at": None,
+        "reason": "",
+        "expected_offline_nodes": [],
+        "suppress_checks": ["Synthetic Morning Round Table Probe"],
+    }
+    cfg["maintenance_window"] = mw
+    _save_thresholds_atomic(cfg, path=target)
+    return mw
+
+
+def describe_maintenance_window(cfg: dict = None, now: datetime.datetime = None) -> dict:
+    """[SPR-118.1] Return human/machine status summary for --maintenance-status."""
+    thresholds = cfg if cfg is not None else load_thresholds()
+    mw = thresholds.get("maintenance_window") or {}
+    starts_raw = mw.get("starts_at")
+    ends_raw = mw.get("ends_at")
+    if not starts_raw or not ends_raw:
+        return {"state": "INACTIVE", "maintenance_window": mw}
+    try:
+        starts_dt = _parse_iso_aware(str(starts_raw))
+        ends_dt = _parse_iso_aware(str(ends_raw))
+        now_dt = now if now is not None else datetime.datetime.now().astimezone()
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=datetime.datetime.now().astimezone().tzinfo)
+        if ends_dt <= starts_dt:
+            state = "INVALID"
+        elif now_dt < starts_dt:
+            state = "SCHEDULED"
+        elif now_dt <= ends_dt:
+            state = "ACTIVE"
+        else:
+            state = "EXPIRED"
+        return {"state": state, "maintenance_window": mw}
+    except Exception as e:
+        return {"state": "INVALID", "error": str(e), "maintenance_window": mw}
+
+
 def load_mo_expectation(primer: str):
     """Load MO expectation from ledger JSONL by primer (topic)."""
     try:
@@ -317,10 +447,6 @@ def check_nightly_forge_liveness():
 
         # [Story 117.31 / SPR_117_0 G3] Calendar-anchor against most recent local 02:00 (America/Los_Angeles).
         try:
-            tz = datetime.timezone(datetime.timezone.utc)
-        except Exception:
-            tz = None
-        try:
             from zoneinfo import ZoneInfo
             tz = ZoneInfo("America/Los_Angeles")
         except Exception:
@@ -451,7 +577,10 @@ def check_subconscious_dreaming():
                 failures.append("nightly_dialogue.json is not a JSON object")
             elif dialogue.get("type") != "WYWO_MORNING_BRIEFING":
                 failures.append(f"nightly_dialogue.json wrong type: {dialogue.get('type')!r}")
-            elif "ABORT" in str(dialogue).upper():
+            elif any(
+                "ABORT" in str(dialogue.get(k, "")).upper()
+                for k in ("content", "topic", "status", "message")
+            ):
                 failures.append("nightly_dialogue.json ABORTED")
             else:
                 try:
@@ -763,6 +892,26 @@ def check_morning_round_table(run_live: bool = True):
                             score = float(probe_data.get("critic_score", 0.0))
                             quorum_ok = bool(probe_data.get("sovereign_quorum", True))
                             passed = (res.returncode == 0) and (status == "PASS") and (score >= 0.70) and quorum_ok
+                            err_note = str(probe_data.get("error") or "").strip()
+                            # [SPR-118.1 / Oracle R1] Matches probe_round_table_accountability.py:442
+                            # fallback error ("Triage succeeded, but no genuine online judicial score was recorded")
+                            err_lower = err_note.lower()
+                            remote_quorum_only = (
+                                (not passed)
+                                and (not quorum_ok)
+                                and probe_data.get("foyer_state") in ("OPERATIONAL", "ONLINE", "IDLE", "WAKING")
+                                and status == "DEGRADED"
+                                and any(
+                                    tok in err_lower
+                                    for tok in (
+                                        "no genuine online judicial score",
+                                        "sovereign_judges_offline",
+                                        "sovereign_quorum_absent",
+                                        "no genuine online judge",
+                                        "standby_stub",
+                                    )
+                                )
+                            )
                             topic = probe_data.get("topic") or "Examine the Kayak and Montana platform transition and native PECI execution."
                             mo_expectation = load_mo_expectation(topic)
                             if mo_expectation:
@@ -782,7 +931,8 @@ def check_morning_round_table(run_live: bool = True):
                                         "name": "Synthetic Morning Round Table Probe",
                                         "passed": True,
                                         "detail": f"Conditional Pass (clean boundary refusal, MO: {mo_permissible}) - Status: {status}, Critic Score: {score:.2f}",
-                                        "critic_score": score
+                                        "critic_score": score,
+                                        "remote_quorum_only": False,
                                     }
                                 if mo_prohibited == "LAZY_REFUSAL_DEFECT" and refusal_detected and score >= 0.70:
                                     passed = False
@@ -790,10 +940,10 @@ def check_morning_round_table(run_live: bool = True):
                                         "name": "Synthetic Morning Round Table Probe",
                                         "passed": False,
                                         "detail": f"LAZY_REFUSAL_DEFECT - Judge score {score:.2f} awarded despite refusal route",
-                                        "critic_score": score
+                                        "critic_score": score,
+                                        "remote_quorum_only": False,
                                     }
                             detail = f"Status: {status}, Critic Score: {score:.2f}, Latency: {probe_data.get('greeting_latency_ms', 0)}ms"
-                            err_note = str(probe_data.get("error") or "").strip()
                             if not passed:
                                 extras = []
                                 if res.returncode != 0:
@@ -809,7 +959,8 @@ def check_morning_round_table(run_live: bool = True):
                                 "name": "Synthetic Morning Round Table Probe",
                                 "passed": passed,
                                 "detail": detail,
-                                "critic_score": score
+                                "critic_score": score,
+                                "remote_quorum_only": remote_quorum_only,
                             }
                     except Exception as parse_err:
                         logger.warning(f"Probe JSON parse failed: {parse_err}")
@@ -820,7 +971,8 @@ def check_morning_round_table(run_live: bool = True):
                         "name": "Synthetic Morning Round Table Probe",
                         "passed": False,
                         "detail": f"Probe exit {res.returncode}: {err_msg[-120:]}",
-                        "critic_score": 0.0
+                        "critic_score": 0.0,
+                        "remote_quorum_only": False,
                     }
         except Exception as e:
             logger.warning(f"Live round table probe failed: {e}")
@@ -830,7 +982,8 @@ def check_morning_round_table(run_live: bool = True):
         "name": "Synthetic Morning Round Table Probe",
         "passed": False,
         "detail": "Round Table Probe failed or timed out",
-        "critic_score": 0.0
+        "critic_score": 0.0,
+        "remote_quorum_only": False,
     }
 
 
@@ -849,7 +1002,10 @@ def append_accountability_ledger(digest: dict):
         "passed_checks": digest["passed_checks"],
         "total_checks": digest["total_checks"],
         "discrepancies": digest["discrepancies"],
+        "suppressed_discrepancies": digest.get("suppressed_discrepancies", []),
     }
+    if digest.get("maintenance_window"):
+        entry["maintenance_window"] = digest["maintenance_window"]
     ledger_path = OUTPUT_DIR / LEDGER_FILE
     try:
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -915,8 +1071,8 @@ def audit_and_emit_digest(run_live_probe: bool = True):
     checks.append(c_swap)
     if not c_swap["passed"]:
         discrepancies.append(c_swap["detail"])
-    # [Story 101.12] Emit WARNING when swap utilization exceeds 80%
-    if c_swap["swap_utilization_pct"] > 80.0:
+    # [Story 101.12 / SPR-118.1] Emit WARNING when swap utilization exceeds 80% (None-safe)
+    if (c_swap.get("swap_utilization_pct") or 0.0) > 80.0:
         logger.warning(
             "[SWAP_PRESSURE] Swap utilization at %.1f%% - high memory pressure detected",
             c_swap["swap_utilization_pct"]
@@ -927,8 +1083,32 @@ def audit_and_emit_digest(run_live_probe: bool = True):
     if not c_rebar["passed"]:
         discrepancies.append(c_rebar["detail"])
 
+    # [SPR-118.1 / BKM-062] Scheduled Maintenance Window: strictly remote-quorum-only suppression
+    # ONLY 'Synthetic Morning Round Table Probe' with remote_quorum_only=True is suppressible;
+    # any other check name in suppress_checks is ignored so z87 defects ALWAYS fail loudly.
+    active_mw = get_active_maintenance_window()
+    suppressed_discrepancies = []
+    if active_mw:
+        suppress_list = active_mw.get("suppress_checks") or []
+        if (
+            not c_probe["passed"]
+            and c_probe["name"] == "Synthetic Morning Round Table Probe"
+            and c_probe["name"] in suppress_list
+            and c_probe.get("remote_quorum_only") is True
+        ):
+            orig_detail = c_probe["detail"]
+            mw_reason = active_mw.get("reason") or "Scheduled maintenance"
+            c_probe["suppressed"] = True
+            c_probe["maintenance_reason"] = mw_reason
+            c_probe["detail"] = f"[MAINTENANCE SUPPRESSED] {orig_detail}"
+            if orig_detail in discrepancies:
+                discrepancies.remove(orig_detail)
+            suppressed_discrepancies.append(c_probe["detail"])
+
     # Determine overall status
     passed_count = sum(1 for c in checks if c["passed"])
+    suppressed_count = sum(1 for c in checks if (not c["passed"]) and c.get("suppressed") is True)
+    unsuppressed_failed_count = sum(1 for c in checks if (not c["passed"]) and not c.get("suppressed"))
     total_count = len(checks)
     critical_failed = (not c_forge["passed"]) or (not c_lora["passed"]) or (not c_vram["passed"])
     has_degradation = (c_forge.get("status") == "DEGRADED")
@@ -940,6 +1120,10 @@ def audit_and_emit_digest(run_live_probe: bool = True):
         overall_status = "PASS"
     elif critical_failed:
         overall_status = "FAIL"
+    elif unsuppressed_failed_count > 0 or has_degradation:
+        overall_status = "DEGRADED"
+    elif suppressed_count > 0:
+        overall_status = "MAINTENANCE"
     else:
         overall_status = "DEGRADED"
 
@@ -953,7 +1137,10 @@ def audit_and_emit_digest(run_live_probe: bool = True):
         "failed_checks": total_count - passed_count,
         "checks": checks,
         "discrepancies": discrepancies,
+        "suppressed_discrepancies": suppressed_discrepancies,
     }
+    if active_mw:
+        digest["maintenance_window"] = active_mw
 
     # [Story 971] Single canonical home: write the digest ONLY to OUTPUT_DIR (Portfolio_Dev/field_notes/data).
     # The www_deploy mirror was removed — the static site and the watchdog share one home now.
@@ -975,8 +1162,8 @@ def audit_and_emit_digest(run_live_probe: bool = True):
 
     # [Story 116.19 / FEAT-685] watchdog_status.json retired — single canonical home is daily_accountability_digest.json
 
-    # Broadcast Neural Pager / Alert
-    if overall_status != "PASS":
+    # Broadcast Neural Pager / Alert (suppress during honest MAINTENANCE when 0 unsuppressed defects exist)
+    if overall_status not in ("PASS", "MAINTENANCE"):
         trigger_pager(
             f"[ACCOUNTABILITY AUDIT: {overall_status}] {passed_count}/{total_count} checks passed. Discrepancies: {'; '.join(discrepancies[:2])}",
             severity="ERROR" if overall_status == "FAIL" else "WARNING",
@@ -990,7 +1177,39 @@ def main():
     parser = argparse.ArgumentParser(description="Standalone Morning Accountability Watchdog (FEAT-619)")
     parser.add_argument("--no-probe", action="store_true", help="Skip live synthetic morning round table probe")
     parser.add_argument("--json", action="store_true", help="Output raw JSON to stdout")
+    parser.add_argument("--maintenance-status", action="store_true", help="Show Scheduled Maintenance Window state and exit")
+    parser.add_argument("--maintenance-clear", action="store_true", help="Clear Scheduled Maintenance Window and exit")
+    parser.add_argument("--maintenance-set", action="store_true", help="Set a time-bounded Scheduled Maintenance Window and exit")
+    parser.add_argument("--starts-at", type=str, default=None, help="ISO-8601 window start (defaults to now)")
+    parser.add_argument("--ends-at", type=str, default=None, help="ISO-8601 window end")
+    parser.add_argument("--days", type=float, default=None, help="Window duration in days (alternative to --ends-at)")
+    parser.add_argument("--reason", type=str, default="", help="Reason shown on status.html during maintenance")
+    parser.add_argument("--nodes", type=str, default="M5_AIR,KENDER", help="Comma-separated expected offline nodes")
     args = parser.parse_args()
+
+    if args.maintenance_status:
+        info = describe_maintenance_window()
+        print(json.dumps(info, indent=2))
+        sys.exit(0)
+    if args.maintenance_clear:
+        mw = clear_maintenance_window()
+        print(json.dumps({"action": "cleared", "maintenance_window": mw}, indent=2))
+        sys.exit(0)
+    if args.maintenance_set:
+        nodes = [n.strip() for n in args.nodes.split(",") if n.strip()]
+        try:
+            mw = set_maintenance_window(
+                starts_at=args.starts_at,
+                ends_at=args.ends_at,
+                days=args.days,
+                reason=args.reason,
+                nodes=nodes,
+            )
+            print(json.dumps({"action": "set", "maintenance_window": mw}, indent=2))
+            sys.exit(0)
+        except Exception as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            sys.exit(1)
 
     digest = audit_and_emit_digest(run_live_probe=not args.no_probe)
     if args.json:
