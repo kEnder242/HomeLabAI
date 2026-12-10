@@ -39,6 +39,17 @@ def mock_feedback_ledger_path():
 
 
 @pytest.fixture
+def mock_negative_exemplars_path():
+    """Create a temporary negative exemplars JSON path."""
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False) as f:
+        tmp_path = f.name
+    os.unlink(tmp_path)
+    yield tmp_path
+    if os.path.exists(tmp_path):
+        os.unlink(tmp_path)
+
+
+@pytest.fixture
 def feedback_handler():
     """Create a feedback handler for testing."""
     dummy_obj = _R()
@@ -47,11 +58,14 @@ def feedback_handler():
 
 
 @pytest.fixture
-def test_app(feedback_handler, mock_feedback_ledger_path):
+def test_app(feedback_handler, mock_feedback_ledger_path, mock_negative_exemplars_path):
     """Create a test app with the feedback handler."""
     # Monkey patch the FEEDBACK_LEDGER_PATH
     original_path = router_mod.FEEDBACK_LEDGER_PATH
     router_mod.FEEDBACK_LEDGER_PATH = mock_feedback_ledger_path
+    import logic.cognitive_hub as logic_hub
+    original_exemplars_path = logic_hub.NEGATIVE_EXEMPLARS_PATH
+    logic_hub.NEGATIVE_EXEMPLARS_PATH = mock_negative_exemplars_path
     
     try:
         # Create a minimal aiohttp app with just the feedback handler
@@ -62,6 +76,7 @@ def test_app(feedback_handler, mock_feedback_ledger_path):
     finally:
         # Restore the original path
         router_mod.FEEDBACK_LEDGER_PATH = original_path
+        logic_hub.NEGATIVE_EXEMPLARS_PATH = original_exemplars_path
 
 
 @pytest.mark.asyncio
@@ -196,3 +211,72 @@ async def test_feedback_invokes_archive_node_purge_and_promote(test_app, monkeyp
         assert resp_down.status == 200
         assert len(purge_called) == 1
         assert purge_called[0][0] == "q_down"
+
+
+@pytest.mark.asyncio
+async def test_downvote_isolates_exemplars_and_prevents_cross_turn_artifact_leak(test_app, feedback_handler, mock_negative_exemplars_path):
+    """[Story 118.7] DOWN feedback for unknown/older request_id must not bleed turn artifacts."""
+    from logic.cognitive_hub import CognitiveHub
+
+    hub = CognitiveHub.__new__(CognitiveHub)
+    feedback_handler.__self__.cognitive = hub
+
+    hub.cache_turn_artifacts('UI_older', {
+        'request_id': 'UI_older', 'query': 'old q', 'vibe': 'TECHNICAL',
+        'candidate_count': 2, 'kept_ids': [], 'drop_ids': [1, 2]
+    })
+    hub.cache_turn_artifacts('UI_newer', {
+        'request_id': 'UI_newer', 'query': 'new q', 'vibe': 'WYWO',
+        'candidate_count': 3, 'kept_ids': [1, 2, 3], 'drop_ids': []
+    })
+
+    async with TestClient(TestServer(test_app)) as client:
+        for rid in ('UI_unmatched', 'UI_older'):
+            resp = await client.post('/feedback', json={
+                "rating": "DOWN", "query": f"q_{rid}", "request_id": rid,
+                "response": "bad"
+            })
+            assert resp.status == 200
+
+    with open(mock_negative_exemplars_path, 'r') as f:
+        data = json.load(f)
+    exemplars = data.get('exemplars', [])
+    assert len(exemplars) == 2
+    by_rid = {e.get('request_id'): e for e in exemplars}
+    assert 'UI_unmatched' in by_rid
+    assert by_rid['UI_unmatched'].get('step_artifacts') == {}
+    assert 'UI_older' in by_rid
+    assert by_rid['UI_older'].get('step_artifacts', {}).get('request_id') == 'UI_older'
+    assert by_rid['UI_older'].get('defect_stage') == 'STAGE_3_FALSE_DROP'
+
+
+def test_cleanup_probe_exemplar_removes_only_matching_probe_row(tmp_path):
+    """[Story 118.7] cleanup_probe_exemplar removes only the matching probe row."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "test_live_handover_e2e",
+        str(Path(__file__).parent.parent / "debug" / "test_live_handover_e2e.py")
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    cleanup_probe_exemplar = mod.cleanup_probe_exemplar
+
+    p = tmp_path / "negative_exemplars.json"
+    payload = {
+        "exemplars": [
+            {"request_id": "UI_abc", "ts": 100.0, "defect_stage": "STAGE_3_FALSE_DROP"},
+            {"request_id": "live-cert-108", "ts": 150.0, "defect_stage": "STAGE_5_VOICE_DRIFT"},
+            {"request_id": "live-cert-108", "ts": 200.0, "defect_stage": "STAGE_5_VOICE_DRIFT"},
+        ]
+    }
+    p.write_text(json.dumps(payload), encoding="utf-8")
+
+    assert cleanup_probe_exemplar(str(p), "live-cert-108", stamped_ts=200.0) is True
+
+    with open(p, "r", encoding="utf-8") as f:
+        after = json.load(f)
+    rids = [(e.get("request_id"), e.get("ts")) for e in after["exemplars"]]
+    assert ("UI_abc", 100.0) in rids
+    assert ("live-cert-108", 150.0) in rids
+    assert ("live-cert-108", 200.0) not in rids
+    assert len(after["exemplars"]) == 2
