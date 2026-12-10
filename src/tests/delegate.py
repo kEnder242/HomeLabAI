@@ -288,10 +288,98 @@ def _sig_term_handler(signum, frame):
 
 _CURRENT_DISPATCH_CONTEXT = {}
 _ORACLE_ESCALATION_TRIGGERED = False
+_WATCHDOG_ABORT_TRIGGERED = False
 
 
-def _is_oracle_escalation_abort(api_err, oracle_file: str | None = None, max_age_s: float = 120.0) -> bool:
-    """[Story 117.27 / BKM-080] Detect whether an Aborted provider error was caused by a clean ask_oracle handback."""
+def _should_trigger_oracle_file_fallback(
+    oracle_file: str | None,
+    dispatch_start_time: float,
+    agent: str | None,
+    max_age_s: float = 120.0,
+) -> bool:
+    """[SPR-118 Phase 2 / B.4] Epoch- and agent-gated fallback check for .jit_cache/oracle_request.json.
+
+    1. Only L2 'atlas' holds ask_oracle permission; Cloud/Oracle parallel runs must never be
+       cross-killed by a concurrent Atlas session writing oracle_request.json.
+    2. Require mtime >= dispatch_start_time so stale oracle_request.json files left from an
+       earlier session remain inspectable on disk without false-triggering a new dispatch.
+    """
+    if str(agent or "").strip().lower() != "atlas":
+        return False
+    req_path = oracle_file or os.path.expanduser("~/Dev_Lab/.jit_cache/oracle_request.json")
+    try:
+        if not os.path.exists(req_path):
+            return False
+        mtime = os.path.getmtime(req_path)
+        if mtime < float(dispatch_start_time):
+            return False
+        return (time.time() - mtime) < max_age_s
+    except Exception:
+        return False
+
+
+def _save_paused_session(paused_data: dict, cache_dir: str | None = None) -> str:
+    """[SPR-118 Phase 2 / B.5] Persist paused_session metadata both session-keyed and as latest pointer."""
+    cdir = cache_dir or os.path.expanduser("~/Dev_Lab/.jit_cache")
+    os.makedirs(cdir, exist_ok=True)
+    latest_path = os.path.join(cdir, "paused_session.json")
+    with open(latest_path, "w", encoding="utf-8") as pf:
+        json.dump(paused_data, pf, indent=2)
+    sid = str(paused_data.get("session_id") or "").strip()
+    if sid:
+        safe_sid = re.sub(r"[^A-Za-z0-9_.-]", "_", sid)
+        keyed_path = os.path.join(cdir, f"paused_session_{safe_sid}.json")
+        with open(keyed_path, "w", encoding="utf-8") as kf:
+            json.dump(paused_data, kf, indent=2)
+        return keyed_path
+    return latest_path
+
+
+def _load_paused_session_for_resume(resume_sid: str | None = None, cache_dir: str | None = None) -> dict:
+    """[SPR-118 Phase 2 / B.5] Load paused metadata only when it matches the requested session_id."""
+    cdir = cache_dir or os.path.expanduser("~/Dev_Lab/.jit_cache")
+    if resume_sid:
+        safe_sid = re.sub(r"[^A-Za-z0-9_.-]", "_", str(resume_sid).strip())
+        keyed_path = os.path.join(cdir, f"paused_session_{safe_sid}.json")
+        if os.path.exists(keyed_path):
+            try:
+                with open(keyed_path, "r", encoding="utf-8") as kf:
+                    data = json.load(kf)
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+    latest_path = os.path.join(cdir, "paused_session.json")
+    if os.path.exists(latest_path):
+        try:
+            with open(latest_path, "r", encoding="utf-8") as pf:
+                data = json.load(pf)
+            if isinstance(data, dict):
+                if not resume_sid or data.get("session_id") == resume_sid:
+                    return data
+        except Exception:
+            pass
+    return {}
+
+
+def _merge_resume_params(paused_data: dict, cli_overrides: dict) -> dict:
+    """[SPR-118 Phase 2 / B.5] Merge paused session metadata with explicit CLI flags (CLI wins)."""
+    merged = dict(paused_data or {})
+    for k, v in (cli_overrides or {}).items():
+        if v is not None and v != "":
+            merged[k] = v
+    return merged
+
+
+def _is_oracle_escalation_abort(
+    api_err,
+    oracle_file: str | None = None,
+    max_age_s: float = 120.0,
+    dispatch_start_time: float | None = None,
+) -> bool:
+    """[Story 117.27 / BKM-080 / SPR-118 B.3-B.4] Detect whether an Aborted provider error was caused by a clean ask_oracle handback."""
+    if _WATCHDOG_ABORT_TRIGGERED:
+        return False
     if _ORACLE_ESCALATION_TRIGGERED:
         return True
     if not api_err:
@@ -301,8 +389,12 @@ def _is_oracle_escalation_abort(api_err, oracle_file: str | None = None, max_age
         return False
     req_path = oracle_file or os.path.expanduser("~/Dev_Lab/.jit_cache/oracle_request.json")
     try:
-        if os.path.exists(req_path) and (time.time() - os.path.getmtime(req_path)) < max_age_s:
-            return True
+        if os.path.exists(req_path):
+            mtime = os.path.getmtime(req_path)
+            if dispatch_start_time is not None and mtime < float(dispatch_start_time):
+                return False
+            if (time.time() - mtime) < max_age_s:
+                return True
     except Exception:
         pass
     return False
@@ -489,9 +581,7 @@ def _sig_oracle_handler(signum, frame):
         "code_inspected": o_code,
     }
     try:
-        os.makedirs(cache_dir, exist_ok=True)
-        with open(paused_file, "w", encoding="utf-8") as pf:
-            json.dump(paused_data, pf, indent=2)
+        _save_paused_session(paused_data, cache_dir=cache_dir)
     except Exception:
         pass
 
@@ -1743,7 +1833,7 @@ def delegate(
     _target_display = target_files if target_files else reference_file
     live_gate_status = "UNSPECIFIED"
     live_gate_details = ""
-    global _CURRENT_DISPATCH_CONTEXT, _ORACLE_ESCALATION_TRIGGERED
+    global _CURRENT_DISPATCH_CONTEXT, _ORACLE_ESCALATION_TRIGGERED, _WATCHDOG_ABORT_TRIGGERED
     _ORACLE_ESCALATION_TRIGGERED = False
     _CURRENT_DISPATCH_CONTEXT = {
         "story_num": str(story_num),
@@ -2145,6 +2235,8 @@ In 1-2 brief sentences, state any blocker or ambiguity encountered during execut
         "DISPATCH_SINGLE_SHOT",
         f"Dispatching single-shot prompt to session {session_id} for agent '{agent}' (BKM-049 Pure Single-Shot)",
     )
+    _ORACLE_ESCALATION_TRIGGERED = False
+    _WATCHDOG_ABORT_TRIGGERED = False
     start_time = time.time()
     model_str = agent
     msg_dict = {"agent": agent, "parts": [{"type": "text", "text": prompt}]}
@@ -2190,14 +2282,10 @@ In 1-2 brief sentences, state any blocker or ambiguity encountered during execut
             hb_tick += 1
             elapsed = int(time.time() - start_time)
 
-            # [FEAT-656 / BKM-080 Fallback] Immediate clean-kill if oracle_request.json appeared on disk
+            # [FEAT-656 / BKM-080 / SPR-118 B.4] Epoch- and agent-gated clean-kill if a fresh oracle_request.json appeared
             oracle_file = os.path.expanduser("~/Dev_Lab/.jit_cache/oracle_request.json")
-            if os.path.exists(oracle_file):
-                try:
-                    if time.time() - os.path.getmtime(oracle_file) < 120:
-                        _sig_oracle_handler(signal.SIGUSR1, None)
-                except Exception:
-                    pass
+            if _should_trigger_oracle_file_fallback(oracle_file, start_time, agent, max_age_s=120.0):
+                _sig_oracle_handler(signal.SIGUSR1, None)
 
             # [FEAT-512 / BKM-047] Smart Heartbeat Polling & Live Telemetry Inspector
             try:
@@ -2259,8 +2347,6 @@ In 1-2 brief sentences, state any blocker or ambiguity encountered during execut
 
                                     try:
                                         cache_dir = os.path.expanduser("~/Dev_Lab/.jit_cache")
-                                        os.makedirs(cache_dir, exist_ok=True)
-                                        paused_file = os.path.join(cache_dir, "paused_session.json")
                                         paused_data = {
                                             "session_id": session_id,
                                             "story_num": str(story_num),
@@ -2281,8 +2367,7 @@ In 1-2 brief sentences, state any blocker or ambiguity encountered during execut
                                             "hypothesis": o_hypo,
                                             "code_inspected": o_code,
                                         }
-                                        with open(paused_file, "w", encoding="utf-8") as pf:
-                                            json.dump(paused_data, pf, indent=2)
+                                        _save_paused_session(paused_data, cache_dir=cache_dir)
                                     except Exception:
                                         pass
 
@@ -2404,6 +2489,7 @@ In 1-2 brief sentences, state any blocker or ambiguity encountered during execut
                         pass
 
                 if not silicon_active:
+                    _WATCHDOG_ABORT_TRIGGERED = True
                     log_step(
                         story_num,
                         "DEAD_AIR_TIMEOUT",
@@ -2427,6 +2513,28 @@ In 1-2 brief sentences, state any blocker or ambiguity encountered during execut
 
     duration = time.time() - start_time
     tier_str = "[SWARM:LOCAL]" if local_only else ("[SWARM:CLOUD]" if cloud_only else "[SWARM:HYBRID]")
+
+    # [SPR-118 Phase 2 / B.3] Watchdog abort guard MUST win over any partial HTTP 200 post_result
+    # returned by OpenCode while tearing down the aborted session tree.
+    if _WATCHDOG_ABORT_TRIGGERED:
+        abort_reason = str(post_exception or f"Dead-air inactivity watchdog aborted session {session_id}")
+        tokens_abort = (
+            post_result.get("info", {}).get("tokens", {})
+            if isinstance(post_result, dict) and isinstance(post_result.get("info"), dict)
+            else {}
+        )
+        log_step(
+            story_num,
+            "DEAD_AIR_ABORT_EXIT",
+            f"Watchdog abort confirmed after {duration:.1f}s; skipping verification and exiting non-zero ({abort_reason})",
+            severity="CRITICAL",
+        )
+        _log_delegation_ledger(
+            sprint_num, story_num, title, mode, tier_str, target_files or reference_file,
+            session_id, duration, tokens_abort, "DEAD_AIR_TIMEOUT", 1, verification, False, abort_reason[:200], model_str,
+        )
+        _cleanup_active_session()
+        sys.exit(1)
 
     if post_result is not None:
         api_err = None
@@ -2487,8 +2595,8 @@ In 1-2 brief sentences, state any blocker or ambiguity encountered during execut
         full_text = "\n\n".join(t.strip() for t in text_parts if t.strip())
 
         if api_err and not full_text:
-            # [Story 117.27 / BKM-080] Suppress false API_ERROR ledger rows caused by clean ask_oracle aborts
-            if _is_oracle_escalation_abort(api_err):
+            # [Story 117.27 / BKM-080 / SPR-118 B.4] Suppress false API_ERROR ledger rows caused by clean ask_oracle aborts
+            if _is_oracle_escalation_abort(api_err, dispatch_start_time=start_time):
                 if not _ORACLE_ESCALATION_TRIGGERED:
                     _sig_oracle_handler(signal.SIGUSR1, None)
                 sys.exit(3)
@@ -2905,14 +3013,7 @@ if __name__ == "__main__":
             except Exception:
                 pass
 
-        paused_data = {}
-        paused_file = os.path.expanduser("~/Dev_Lab/.jit_cache/paused_session.json")
-        if os.path.exists(paused_file):
-            try:
-                with open(paused_file, "r", encoding="utf-8") as pf:
-                    paused_data = json.load(pf)
-            except Exception:
-                pass
+        paused_data = _load_paused_session_for_resume(resume_sid=args.resume)
 
         resume_sid = args.resume or paused_data.get("session_id")
         if not resume_sid:
@@ -2929,10 +3030,39 @@ if __name__ == "__main__":
             )
             sys.exit(1)
 
+        # [SPR-118 Phase 2 / B.5] Explicit CLI flags override cached paused_data; session-matched paused_data fills gaps
+        cli_mode_explicit = any(f in sys.argv for f in ("--mode", "--local", "--cloud", "--oracle"))
+        merged = _merge_resume_params(
+            paused_data,
+            {
+                "story_num": args.story,
+                "title": args.title,
+                "reference_file": args.reference,
+                "details": args.details,
+                "verification": args.verification,
+                "sprint_num": args.sprint,
+                "target_dir": args.dir if "--dir" in sys.argv else None,
+                "target_files": args.target,
+                "mode": args.mode if cli_mode_explicit else None,
+                "profile": args.profile if "--profile" in sys.argv else None,
+            },
+        )
+        resolved_mode = merged.get("mode") or args.mode
+        resolved_local_only = (resolved_mode == "local") if cli_mode_explicit else merged.get("local_only", resolved_mode == "local")
+        resolved_cloud_only = (resolved_mode in ("cloud", "oracle")) if cli_mode_explicit else merged.get("cloud_only", resolved_mode in ("cloud", "oracle"))
+        resolved_agent = None if (cli_mode_explicit and resolved_mode != paused_data.get("mode")) else paused_data.get("agent")
+        if resolved_agent is None and resolved_mode == "local":
+            resolved_agent = "atlas"
+
+        if resolved_mode == "local":
+            resume_tail = "Resume execution under AGENTS_L2.md. Inspect any remaining diff points, stage the surgical blueprint via jit_stage, and dispatch Layer 3 (Sisyphus-Junior) via task()."
+        else:
+            resume_tail = "Apply the directive cleanly and verify all targets before finishing."
+
         oracle_prompt = (
             f"🔮 [TIER 1 STRATEGIC ORACLE DIRECTIVE]\n"
             f"{feedback_text}\n\n"
-            f"Resume execution under AGENTS_L2.md. Inspect any remaining diff points, stage the surgical blueprint via jit_stage, and dispatch Layer 3 (Sisyphus-Junior) via task()."
+            f"{resume_tail}"
         )
 
         next_round = int(paused_data.get("feedback_round", 1)) + 1
@@ -2943,20 +3073,20 @@ if __name__ == "__main__":
         print("=" * 80 + "\n", flush=True)
 
         delegate(
-            story_num=paused_data.get("story_num", args.story or "RESUME"),
-            title=paused_data.get("title", args.title or "Resumed Story Execution"),
-            reference_file=paused_data.get("reference_file", args.reference or ""),
-            details=paused_data.get("details", args.details or ""),
-            verification=paused_data.get("verification", args.verification),
-            sprint_num=paused_data.get("sprint_num", args.sprint if args.sprint is not None else 100),
-            target_dir=paused_data.get("target_dir", args.dir),
-            agent=paused_data.get("agent", "atlas"),
-            mode=paused_data.get("mode", args.mode),
-            target_files=paused_data.get("target_files"),
+            story_num=merged.get("story_num") or "RESUME",
+            title=merged.get("title") or "Resumed Story Execution",
+            reference_file=merged.get("reference_file") or "",
+            details=merged.get("details") or "",
+            verification=merged.get("verification"),
+            sprint_num=merged.get("sprint_num") if merged.get("sprint_num") is not None else 100,
+            target_dir=merged.get("target_dir") or args.dir,
+            agent=resolved_agent,
+            mode=resolved_mode,
+            target_files=merged.get("target_files"),
             session_id=resume_sid,
-            local_only=paused_data.get("local_only", local_only),
-            cloud_only=paused_data.get("cloud_only", cloud_only),
-            profile=paused_data.get("profile", args.profile),
+            local_only=resolved_local_only,
+            cloud_only=resolved_cloud_only,
+            profile=merged.get("profile") or args.profile,
             feedback_prompt=oracle_prompt,
             feedback_round=next_round,
         )

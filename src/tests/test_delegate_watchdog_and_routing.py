@@ -221,5 +221,112 @@ class TestDispatchModeAndOracleGuard(unittest.TestCase):
         self.assertIn("unrecognized arguments: --retries", res.stderr)
 
 
+class TestSprint118Phase2HarnessHygiene(unittest.TestCase):
+    """[SPR-118 Phase 2 / B.3, B.4, B.5] Watchdog abort exit guard, parallel-safe oracle_request epoch gate, & session-keyed --resume."""
+
+    def test_b3_watchdog_abort_blocks_oracle_false_positive_and_exists_in_delegate(self):
+        orig_wd = delegate._WATCHDOG_ABORT_TRIGGERED
+        orig_or = delegate._ORACLE_ESCALATION_TRIGGERED
+        try:
+            delegate._WATCHDOG_ABORT_TRIGGERED = True
+            delegate._ORACLE_ESCALATION_TRIGGERED = True
+            self.assertFalse(
+                delegate._is_oracle_escalation_abort({"name": "MessageAbortedError", "data": {"message": "Aborted"}}),
+                "Watchdog abort must NEVER be misclassified as clean ask_oracle handback",
+            )
+        finally:
+            delegate._WATCHDOG_ABORT_TRIGGERED = orig_wd
+            delegate._ORACLE_ESCALATION_TRIGGERED = orig_or
+
+        src = inspect.getsource(delegate.delegate)
+        wd_idx = src.index("if _WATCHDOG_ABORT_TRIGGERED:")
+        pr_idx = src.index("if post_result is not None:")
+        self.assertLess(
+            wd_idx,
+            pr_idx,
+            "Watchdog abort check MUST precede `if post_result is not None:` so partial abort HTTP 200 responses cannot run verification or exit 0",
+        )
+
+    def test_b4_oracle_file_fallback_epoch_and_agent_isolation(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
+            json.dump({"question": "Old ask"}, tf)
+            req_path = tf.name
+        try:
+            mtime = os.path.getmtime(req_path)
+            # 1. Stale file (mtime < dispatch_start_time) MUST be ignored (keeps file readable on disk!)
+            self.assertFalse(
+                delegate._should_trigger_oracle_file_fallback(req_path, mtime + 5.0, "atlas"),
+                "Stale pre-dispatch oracle_request.json must not trigger kill",
+            )
+            # 2. Fresh file (mtime >= dispatch_start_time) triggers ONLY for atlas
+            self.assertTrue(
+                delegate._should_trigger_oracle_file_fallback(req_path, mtime - 1.0, "atlas"),
+                "Fresh oracle_request.json must trigger for L2 atlas",
+            )
+            # 3. Parallel Cloud / Oracle workers MUST NEVER be cross-killed by Atlas's oracle_request.json
+            self.assertFalse(
+                delegate._should_trigger_oracle_file_fallback(req_path, mtime - 1.0, "oracle"),
+                "Parallel --mode oracle worker must never be killed by Atlas oracle_request.json",
+            )
+            self.assertFalse(
+                delegate._should_trigger_oracle_file_fallback(req_path, mtime - 1.0, "sisyphus"),
+                "Parallel --mode cloud worker must never be killed by Atlas oracle_request.json",
+            )
+            # 4. _is_oracle_escalation_abort with dispatch_start_time also ignores pre-dispatch stale files
+            orig_or = delegate._ORACLE_ESCALATION_TRIGGERED
+            orig_wd = delegate._WATCHDOG_ABORT_TRIGGERED
+            try:
+                delegate._ORACLE_ESCALATION_TRIGGERED = False
+                delegate._WATCHDOG_ABORT_TRIGGERED = False
+                self.assertFalse(
+                    delegate._is_oracle_escalation_abort(
+                        {"name": "MessageAbortedError", "data": {"message": "Aborted"}},
+                        oracle_file=req_path,
+                        dispatch_start_time=mtime + 5.0,
+                    )
+                )
+                self.assertTrue(
+                    delegate._is_oracle_escalation_abort(
+                        {"name": "MessageAbortedError", "data": {"message": "Aborted"}},
+                        oracle_file=req_path,
+                        dispatch_start_time=mtime - 1.0,
+                    )
+                )
+            finally:
+                delegate._ORACLE_ESCALATION_TRIGGERED = orig_or
+                delegate._WATCHDOG_ABORT_TRIGGERED = orig_wd
+        finally:
+            os.unlink(req_path)
+
+    def test_b5_session_keyed_paused_session_and_cli_override_precedence(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            s1 = {"session_id": "ses_story_118_1", "story_num": "118.1", "title": "Watchdog", "verification": "pytest wd.py", "mode": "local"}
+            s2 = {"session_id": "ses_story_118_2", "story_num": "118.2", "title": "Refine", "verification": "pytest mat.py", "mode": "cloud"}
+            delegate._save_paused_session(s1, cache_dir=tmpdir)
+            delegate._save_paused_session(s2, cache_dir=tmpdir)
+
+            # Resuming s1 explicitly loads s1 (NOT overwritten by s2!)
+            loaded_s1 = delegate._load_paused_session_for_resume("ses_story_118_1", cache_dir=tmpdir)
+            self.assertEqual(loaded_s1["story_num"], "118.1")
+            self.assertEqual(loaded_s1["verification"], "pytest wd.py")
+
+            # Resuming an unknown session ID returns {} instead of leaking stale s2 metadata!
+            loaded_other = delegate._load_paused_session_for_resume("ses_unrelated_cloud", cache_dir=tmpdir)
+            self.assertEqual(loaded_other, {})
+
+            # Shorthand --feedback (resume_sid=None) loads latest (s2)
+            loaded_latest = delegate._load_paused_session_for_resume(None, cache_dir=tmpdir)
+            self.assertEqual(loaded_latest["session_id"], "ses_story_118_2")
+
+            # Explicit CLI overrides win over paused_data; omitted CLI values fall back to paused_data
+            merged = delegate._merge_resume_params(
+                s1,
+                {"story_num": "118.2", "title": None, "verification": "pytest new.py", "details": ""},
+            )
+            self.assertEqual(merged["story_num"], "118.2")
+            self.assertEqual(merged["verification"], "pytest new.py")
+            self.assertEqual(merged["title"], "Watchdog")
+
+
 if __name__ == "__main__":
     unittest.main()

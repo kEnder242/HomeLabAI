@@ -1482,11 +1482,12 @@ The `BKM-080` protocol equips conductors with an authoritative psychological saf
    - Arguments: `question` (precise missing architectural clarification), `current_hypothesis` (conductor's proposed solution), and `code_inspected` (concrete files/lines analyzed).
    - Writes the escalation payload to `.jit_cache/oracle_request.json`.
 2. **Clean-Kill Harness Intercept**:
-   - `delegate.py` polls for `oracle_request.json` during execution.
-   - When detected, the harness halts the OpenCode process cleanly, renders a high-visibility terminal escalation banner, caches session state to `.jit_cache/paused_session.json`, and exits immediately with **exit code 3 (`ORACLE_CONSULTATION_REQUESTED`)**.
-3. **Zero-Friction Resumption (`--feedback`)**:
-   - The operator or Strategic Guardian (AGY) can provide instant guidance via `delegate.py --feedback "<guidance>"`.
-   - The harness automatically injects the directive into the paused session, re-enters the active monitoring loop, and validates verification assertions to task certification.
+   - `delegate.py` polls session messages (session-scoped) and uses an **epoch- and agent-gated** `.jit_cache/oracle_request.json` fallback (`agent == "atlas"` AND `mtime >= dispatch_start_time`) so stale request files remain inspectable on disk without false-killing new dispatches and parallel `--mode oracle` / `--mode cloud` runs can never be cross-killed.
+   - When detected, the harness halts the OpenCode process cleanly, renders a high-visibility terminal escalation banner, persists session metadata both session-keyed (`.jit_cache/paused_session_<session_id>.json`) and as the latest pointer (`.jit_cache/paused_session.json`), and exits immediately with **exit code 3 (`ORACLE_CONSULTATION_REQUESTED`)**.
+   - Dead-air watchdog aborts (`_WATCHDOG_ABORT_TRIGGERED`) strictly supersede any partial HTTP 200 abort payload from OpenCode and never misclassify as `ask_oracle` or run post-verification.
+3. **Zero-Friction Resumption (`--feedback` / `--resume`)**:
+   - The operator or Strategic Guardian (AGY) can provide instant guidance via `delegate.py --feedback "<guidance>"` (latest paused session) or `delegate.py --resume <session_id> --feedback "<guidance>"`.
+   - When `--resume <session_id>` is passed, `delegate.py` loads only session-matched metadata (`paused_session_<session_id>.json` or `paused_session.json` if `session_id` matches) and always lets explicit CLI overrides (`--story`, `--title`, `--verification`, `--mode`) take precedence over cached values.
 
 ---
 
