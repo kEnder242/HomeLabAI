@@ -728,8 +728,8 @@
 ## LAB-126: Dual-Homed Network Precedence, AX210 Microcode Hangs & Powerline Jitter Mitigation Standard
 
 * **Objective**: Guarantee reliable dual-homed connectivity across heterogenous lab nodes (Node KENDER RTX 4090, Node M5 Air, local z87 host), preventing high-jitter/isolated Ethernet-over-Powerline links from starving inference gateways when Intel AX210 Wi-Fi cards experience driver/microcode crashes.
-* **Date**: November 25, 2026 (Updated November 30, 2026 — Strong AP BSSID Pinning & Active Rev-78 Microcode Step-Back).
-* **The Failure Cascade**:
+* **Date**: November 25, 2026 (Updated November 30, 2026 — Strong AP BSSID Pinning & Active Rev-78 Microcode Step-Back; **Tentative Update December 9, 2026 — ARP Flux Remediation & Wired Precedence Trial**).
+* **The Failure Cascade (Original Nov 25 Diagnosis + Dec 9 ARP Flux Hypothesis)**:
   1. **Intel AX210 Microcode Hang & 802.11v Mesh Steering Crash**: The onboard Intel Wi-Fi 6 AX210 PCI card (`wlp8s0`, `0000:08:00.0`, loading `iwlwifi-ty-a0-gf-a0-89.ucode`) periodically encounters a known Linux kernel microcode/firmware crash (`NMI_INTERRUPT_UMAC_FATAL`), especially when 802.11v mesh steering (`WNM: Preferred List Available`) bounces the stationary desktop between 5 GHz APs (`94:18:65:74:9A:38` vs weaker `94:18:65:75:7A:C8`):
      ```text
      kernel: iwlwifi 0000:08:00.0: Failed to send the temperature measurement command (err=-5)
@@ -738,12 +738,17 @@
      kernel: iwlwifi 0000:08:00.0: Scan failed! ret -5
      ```
   2. **Carrier Loss & Silent Route Demotion**: As `wlp8s0` enters a dormant/failed state, NetworkManager removes the default route for `192.168.1.238`.
-  3. **Ethernet over Powerline Fallback**: The host silently falls back to the wired connection (`eno1`, `192.168.1.240`). While `eno1` provides a 1 Gbps physical link negotiated with the local powerline adapter, the powerline circuit suffers from severe AC electrical jitter, carrier flapping, and is network-isolated from the Wi-Fi subnet hosting `kender.local` (`192.168.1.26:11434`).
-  4. **Mesh Inference Starvation & Nightly Probe Failure**: With Node KENDER unreachable over the powerline route (`Errno 113: No route to host`), Foyer's multi-stage deliberations fall back to `STANDBY_STUB` (score `0.0`), causing morning round-table watchdog probes (`probe_round_table_accountability.py`) to fail under `[FEAT-665]` and report misleading `http://127.0.0.1:8765` loopback errors.
-* **Architectural Invariant: Explicit Network Metrics (`nmcli`)**:
-  * Wi-Fi (`jason 2` on `wlp8s0`) MUST maintain metric **`100`** (or `50` on `jason 1`).
-  * Ethernet / Powerline (`Wired connection 1` on `eno1`) MUST maintain metric **`150`**.
-  * This guarantees that whenever Wi-Fi is associated, low-latency Wi-Fi traffic takes absolute precedence over powerline ethernet.
+  3. **Ethernet over Powerline Fallback & Linux ARP Flux Self-Sabotage (Dec 9 Finding)**: When both `eno1` (`74:d0:2b:2c:4f:c1`, `192.168.1.240`) and `wlp8s0` (`74:3a:f4:34:12:a5`, `192.168.1.238`) shared `192.168.1.0/24` under Linux's default weak-host ARP model (`arp_ignore=0`, `arp_announce=0`) and strict `rp_filter`, `wlp8s0` answered `eno1`'s own DHCP Address Conflict Detection (ACD) probes every 12h (`conflict detected for IP address 192.168.1.240 with host 74:3A:F4:34:12:A5`), stripping IPv4 from `eno1` and causing asymmetric-MAC flapping. We now **suspect** that ARP flux + strict `rp_filter` accounted for much of the apparent "powerline jitter" and Kender isolation originally attributed solely to the powerline wire.
+  4. **Mesh Inference Starvation & Nightly Probe Failure**: If `eno1` loses IPv4 or drops Kender reachability (`Errno 113: No route to host`), Foyer's multi-stage deliberations fall back to `STANDBY_STUB` (score `0.0`), causing morning round-table watchdog probes (`probe_round_table_accountability.py`) to fail under `[FEAT-665]` and report misleading `http://127.0.0.1:8765` loopback errors.
+* **Architectural Invariant: Dual-Homed ARP Isolation & Tentative Route Metrics (`nmcli`, Dec 9, 2026)**:
+  * **Permanent ARP Flux Fix (`/etc/sysctl.d/99-dual-home-arp.conf`):** Enforce `arp_ignore=1`, `arp_announce=2`, and `rp_filter=2` across `all`, `default`, `eno1`, and `wlp8s0` so both NICs cleanly hold separate leases on `192.168.1.0/24` without self-colliding during ACD renewals.
+  * **Active Route Metric Trial (TENTATIVE — Pending Multi-Day Soak & Steam Transfer Validation):**
+    * Wired (`Wired connection 1` on `eno1`, `192.168.1.240`): metric **`50`** (primary default route).
+    * Wi-Fi (`jason 2` on `wlp8s0`, `192.168.1.238`): metric **`100`** (hot standby automatic failover; previously saw `18 MB/s` Steam ceiling at `-73 dBm` / `272 Mb/s` PHY).
+    * *Initial post-ARP-fix benchmark (Dec 9):* `eno1` measured `5.15 ms` avg / `0.75 ms` jitter to router (`5×` lower jitter than `wlp8s0`'s `3.70 ms`), `5.82 ms` baseline to Kender (`:11434` `HTTP 200` in `54 ms`), `8.07 ms` to `1.1.1.1`, and `0%` packet loss with zero ARP conflicts.
+  * **Recommendations & Rollback Gate (TENTATIVE):**
+    * **Promote to Permanent** if sustained Steam LAN transfers exceed Wi-Fi (`> 18 MB/s`) AND overnight `06:00 AM` watchdog probes pass cleanly across several nights without `eno1` carrier flaps or Kender timeouts.
+    * **Rollback Precedence (Keep ARP Sysctl)** if true AC powerline noise/carrier flapping resurfaces: revert `eno1` behind Wi-Fi (`sudo nmcli con modify "Wired connection 1" ipv4.route-metric 150 && sudo nmcli dev reapply eno1`, optionally guarded by a 60s `systemd-run --on-active=60s` dead-man rollback) while keeping `/etc/sysctl.d/99-dual-home-arp.conf` permanently active.
 * **Immediate Operational Remediation**:
   * Power-cycle PCI card firmware registers by reloading the kernel modules without rebooting:
     ```bash
