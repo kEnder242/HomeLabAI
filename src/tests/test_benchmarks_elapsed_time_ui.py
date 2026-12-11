@@ -24,26 +24,44 @@ async def test_elapsed_time_tab_and_drawer():
         try:
             await page.goto(BENCHMARKS_URL, wait_until="domcontentloaded")
 
-            # 1. Verify 1st tab button exists with LIVE ROUND TABLE ELAPSED TIME
+            # 1. Verify Live Round Table Telemetry tab button exists and activates #tab-delta-t
             elapsed_tab_btn = page.locator(
-                "button.tab-btn:has-text('LIVE ROUND TABLE ELAPSED TIME')"
+                "button.tab-btn:has-text('Live Round Table Telemetry')"
             )
             await elapsed_tab_btn.wait_for(state="visible", timeout=5000)
+            await elapsed_tab_btn.click()
 
-            # 2. Verify tab-delta-t starts active (default tab)
+            # 2. Verify tab-delta-t is visible after selecting Live Round Table Telemetry
             delta_pane = page.locator("#tab-delta-t")
             has_hidden = await delta_pane.evaluate(
                 "el => el.classList.contains('hidden')"
             )
             assert (
                 not has_hidden
-            ), "Expected tab-delta-t to be visible as default active tab"
+            ), "Expected tab-delta-t to be visible after clicking Live Round Table Telemetry"
 
-            # 3. Verify canvas exists and is rendered
+            # 3. Verify Elapsed Time canvas exists as default sub-tab and renders
             canvas = page.locator("#delta-t-chart")
             await canvas.wait_for(state="visible", timeout=5000)
             c_width = await canvas.evaluate("el => el.width")
             assert c_width >= 900, f"Expected canvas width >= 900, got {c_width}"
+
+            # 3b. Verify all 4 Round Table Telemetry sub-tabs switch cleanly
+            for sub_id, expected_title in [
+                ("#btn-rt-joules", "Energy Efficiency"),
+                ("#btn-rt-ttft", "Latency vs. Output Volume"),
+                ("#btn-rt-watts", "Perf-per-Watt"),
+            ]:
+                await page.locator(sub_id).click()
+                scatter_canvas = page.locator("#rt-scatter-chart")
+                await scatter_canvas.wait_for(state="visible", timeout=5000)
+                title_txt = await page.locator("#rt-chart-title").inner_text()
+                assert (
+                    expected_title in title_txt
+                ), f"Expected '{expected_title}' in title, got '{title_txt}'"
+
+            await page.locator("#btn-rt-elapsed").click()
+            await canvas.wait_for(state="visible", timeout=5000)
 
             # 4. Verify blackboard ledger container contains expandable turn details
             ledger_container = page.locator("#blackboard-ledger-container")
