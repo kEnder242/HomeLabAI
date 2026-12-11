@@ -50,7 +50,7 @@ async def test_elapsed_time_tab_and_drawer():
             for sub_id, expected_title in [
                 ("#btn-rt-joules", "Energy Efficiency"),
                 ("#btn-rt-ttft", "Latency vs. Output Volume"),
-                ("#btn-rt-watts", "Perf-per-Watt"),
+                ("#btn-rt-watts", "GPU Power (W)"),
             ]:
                 await page.locator(sub_id).click()
                 scatter_canvas = page.locator("#rt-scatter-chart")
