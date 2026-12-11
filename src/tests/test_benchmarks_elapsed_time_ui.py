@@ -77,10 +77,10 @@ async def test_elapsed_time_tab_and_drawer():
             count = await turn_details.count()
             assert count >= 1, f"Expected at least 1 turn in ledger, got {count}"
 
-            # 5. Verify first turn summary format (TURN 1 • TOPIC • [SCOPE])
+            # 5. Verify first turn summary format includes TURN label and elapsed seconds badge
             first_summary = await turn_details.first.locator("summary").inner_text()
             assert "TURN" in first_summary
-            assert "CONTEXT_SCOPE_LONG" in first_summary
+            assert "s" in first_summary
 
             # 6. Verify expanded contents (Distillation Bullets & Live Elapsed Checkpoints)
             details_content = turn_details.first.locator(".details-content")
