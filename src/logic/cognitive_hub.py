@@ -2036,6 +2036,7 @@ class CognitiveHub:
             )
             # Overlay token-level metrics from the node
             sample.ttft_ms = event.get("ttft_ms", 0.0)
+            sample.prompt_tokens = int(event.get("prompt_tokens", 0) or 0)
             sample.total_tokens = event.get("total_tokens", 0)
             sample.duration_s = event.get("duration_s", 0.0)
             sample.engine_type = event.get("engine_type", "")

@@ -49,7 +49,7 @@ async def test_elapsed_time_tab_and_drawer():
             # 3b. Verify all 4 Round Table Telemetry sub-tabs switch cleanly
             for sub_id, expected_title in [
                 ("#btn-rt-joules", "Energy Efficiency"),
-                ("#btn-rt-ttft", "Latency vs. Output Volume"),
+                ("#btn-rt-ttft", "Latency"),
                 ("#btn-rt-watts", "GPU Power (W)"),
             ]:
                 await page.locator(sub_id).click()

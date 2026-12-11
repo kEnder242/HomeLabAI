@@ -44,6 +44,7 @@ class TelemetrySample:
     sm_clock_mhz: float = 0.0  # DCGM_FI_DEV_SM_CLOCK
     # Token Generation (filled by cognitive_hub)
     ttft_ms: float = 0.0  # time-to-first-token
+    prompt_tokens: int = 0  # input context tokens (prefill volume)
     total_tokens: int = 0
     duration_s: float = 0.0
     tokens_per_sec: float = 0.0

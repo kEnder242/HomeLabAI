@@ -1023,12 +1023,16 @@ class BicameralNode:
         ttft_ms = 0.0
         t0 = time.time()
         first_token = True
-        stream_meta = {"first_token_time": None, "usage_completion_tokens": None}
+        stream_meta = {
+            "first_token_time": None,
+            "usage_completion_tokens": None,
+            "usage_prompt_tokens": None,
+        }
         try:
             stream_iter = (
                 self._stream_vllm(engine["url"], payload, stream_meta=stream_meta)
                 if engine["type"] in ("VLLM", "OMLX")
-                else self._stream_ollama(engine["url"], payload)
+                else self._stream_ollama(engine["url"], payload, stream_meta=stream_meta)
             )
             async for token in stream_iter:
                 if first_token and token:
@@ -1045,6 +1049,7 @@ class BicameralNode:
             if stream_meta["first_token_time"] is not None:
                 ttft_ms = (stream_meta["first_token_time"] - t0) * 1000.0
             final_tokens = stream_meta["usage_completion_tokens"] or token_count
+            final_prompt_tokens = int(stream_meta["usage_prompt_tokens"] or 0)
 
             # [FEAT-T20.1] Emit telemetry event for hub collection
             self._emit_telemetry(
@@ -1054,6 +1059,7 @@ class BicameralNode:
                 duration_s=duration_s,
                 engine_type=engine.get("type", ""),
                 model=engine.get("model", ""),
+                prompt_tokens=final_prompt_tokens,
             )
         except Exception as e:
             logging.error(f"[{self.name}] Generation failed: {e}")
@@ -1130,7 +1136,14 @@ class BicameralNode:
             logging.error(f"[TOOL_LOG] Failed to append to tool log: {e}")
 
     def _emit_telemetry(
-        self, request_id, ttft_ms, total_tokens, duration_s, engine_type, model
+        self,
+        request_id,
+        ttft_ms,
+        total_tokens,
+        duration_s,
+        engine_type,
+        model,
+        prompt_tokens=0,
     ):
         """[FEAT-T20.1] Fire telemetry callback if wired by hub."""
         # [SPR-41_5] Log generation completion to tool_log.md with trace link
@@ -1147,6 +1160,7 @@ class BicameralNode:
                         "node": self.name,
                         "request_id": request_id,
                         "ttft_ms": round(ttft_ms, 2),
+                        "prompt_tokens": int(prompt_tokens or 0),
                         "total_tokens": total_tokens,
                         "duration_s": round(duration_s, 3),
                         "engine_type": engine_type,
@@ -1161,6 +1175,7 @@ class BicameralNode:
             "node": self.name,
             "request_id": request_id,
             "ttft_ms": round(ttft_ms, 2),
+            "prompt_tokens": int(prompt_tokens or 0),
             "total_tokens": total_tokens,
             "duration_s": round(duration_s, 3),
             "engine_type": engine_type,
@@ -1255,11 +1270,16 @@ class BicameralNode:
                                     if (
                                         stream_meta is not None
                                         and isinstance(data.get("usage"), dict)
-                                        and data["usage"].get("completion_tokens")
                                     ):
-                                        stream_meta["usage_completion_tokens"] = int(
-                                            data["usage"]["completion_tokens"]
-                                        )
+                                        usage = data["usage"]
+                                        if usage.get("completion_tokens") is not None:
+                                            stream_meta["usage_completion_tokens"] = int(
+                                                usage["completion_tokens"]
+                                            )
+                                        if usage.get("prompt_tokens") is not None:
+                                            stream_meta["usage_prompt_tokens"] = int(
+                                                usage["prompt_tokens"]
+                                            )
                                     choices = data.get("choices") or []
                                     if choices:
                                         delta = choices[0].get("delta") or {}
@@ -1297,7 +1317,7 @@ class BicameralNode:
                 else:
                     yield f"Error: vLLM connection failed: {e}"
 
-    async def _stream_ollama(self, url, payload):
+    async def _stream_ollama(self, url, payload, stream_meta=None):
         """[FEAT-233] Ollama token generator."""
         async with aiohttp.ClientSession() as session:
             try:
@@ -1313,8 +1333,22 @@ class BicameralNode:
                                 data = json.loads(line.decode("utf-8"))
                                 token = data.get("message", {}).get("content", "")
                                 if token:
+                                    if (
+                                        stream_meta is not None
+                                        and stream_meta.get("first_token_time") is None
+                                    ):
+                                        stream_meta["first_token_time"] = time.time()
                                     yield token
                                 if data.get("done"):
+                                    if stream_meta is not None:
+                                        if data.get("prompt_eval_count") is not None:
+                                            stream_meta["usage_prompt_tokens"] = int(
+                                                data["prompt_eval_count"]
+                                            )
+                                        if data.get("eval_count") is not None:
+                                            stream_meta["usage_completion_tokens"] = int(
+                                                data["eval_count"]
+                                            )
                                     break
                             except Exception:
                                 continue

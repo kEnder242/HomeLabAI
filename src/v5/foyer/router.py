@@ -5086,6 +5086,7 @@ class FoyerRouter:
         try:
             data = await request.json()
             node_name = str(data.get("node", ""))
+            prompt_tokens = int(data.get("prompt_tokens", 0) or 0)
             total_tokens = int(data.get("total_tokens", 0))
             duration_s = float(data.get("duration_s", 0.0))
             ttft_ms = float(data.get("ttft_ms", 0.0))
@@ -5100,6 +5101,7 @@ class FoyerRouter:
                     request_id=request_id,
                 )
                 sample.ttft_ms = ttft_ms
+                sample.prompt_tokens = prompt_tokens
                 sample.total_tokens = total_tokens
                 sample.duration_s = duration_s
                 sample.engine_type = engine_type
