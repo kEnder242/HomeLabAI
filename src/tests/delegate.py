@@ -18,6 +18,42 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from typing import Optional
+
+
+def _detect_active_blocker(full_text: str) -> Optional[str]:
+    """[Sprint 118 Ph5] Detect an active top-level blocker report without false-matching
+    retrospective quotes inside [HANDOVER REFLECTION] or inline backticks."""
+    if not full_text:
+        return None
+    # Strip trailing handover reflection commentary so quoting a resolved retry never triggers BLOCKER_HALT
+    body = re.split(
+        r"(?im)^\s*(?:\*\*)?\[HANDOVER REFLECTION\](?:\*\*)?",
+        full_text,
+        maxsplit=1,
+    )[0]
+    m = re.search(
+        r"(?im)^\s*(?:[-*•>#]\s*)?(?:\[BLOCKER REPORT:\s*(.+?)\]|\*\*Blocker Report:\*\*\s*(.+))",
+        body,
+    )
+    if not m:
+        return None
+    return (m.group(1) or m.group(2) or "").strip()
+
+
+def _resolve_verification_cwd(verification: str, target_dir: Optional[str]) -> str:
+    """[Sprint 118 Ph5] Resolve verification subprocess working directory.
+    Honor explicit --dir unless verification references a RELATIVE sub-repo path
+    (ignoring absolute paths like /home/jallred/Dev_Lab/HomeLabAI/.venv/bin/python3)."""
+    monorepo_root = os.path.expanduser("~/Dev_Lab")
+    has_relative_subrepo = bool(
+        re.search(r'(?:^|[\s"\'])(?:Portfolio_Dev|HomeLabAI|www_deploy)/', verification or "")
+    )
+    if has_relative_subrepo and os.path.exists(monorepo_root):
+        return monorepo_root
+    if target_dir and os.path.exists(target_dir):
+        return target_dir
+    return monorepo_root if os.path.exists(monorepo_root) else os.getcwd()
 
 # [LAB-099] Thermal & Thread Safety: Limit C-extension worker threads to prevent 8-core CPU thermal overload
 os.environ["OMP_NUM_THREADS"] = "2"
@@ -2670,13 +2706,8 @@ In 1-2 brief sentences, state any blocker or ambiguity encountered during execut
             elif "[LIVE_GATE: PASSED]" in full_text.upper():
                 live_gate_status = "PASSED"
 
-            blocker_match = re.search(
-                r"(?:\[BLOCKER REPORT:\s*(.+?)\]|\*\*Blocker Report:\*\*\s*(.+))",
-                full_text,
-                re.DOTALL | re.IGNORECASE,
-            )
-            if blocker_match:
-                blocker_text = (blocker_match.group(1) or blocker_match.group(2) or "").strip()
+            blocker_text = _detect_active_blocker(full_text)
+            if blocker_text:
                 log_step(story_num, "BLOCKER_DETECTED", f"Subagent emitted blocker report: {blocker_text}", severity="CRITICAL")
                 _log_delegation_ledger(
                     sprint_num, story_num, title, mode, tier_str, target_files or reference_file,
@@ -2691,11 +2722,7 @@ In 1-2 brief sentences, state any blocker or ambiguity encountered during execut
         if verification and verification != "Post-dispatch AGY Validation":
             log_step(story_num, "VERIFICATION_START", f"Executing single-shot verification: {verification}")
             try:
-                monorepo_root = os.path.expanduser("~/Dev_Lab")
-                if ("Portfolio_Dev/" in verification or "HomeLabAI/" in verification) and os.path.exists(monorepo_root):
-                    exec_cwd = monorepo_root
-                else:
-                    exec_cwd = target_dir if (target_dir and os.path.exists(target_dir)) else (monorepo_root if os.path.exists(monorepo_root) else os.getcwd())
+                exec_cwd = _resolve_verification_cwd(verification, target_dir)
                 v_res = subprocess.run(
                     verification,
                     shell=True,

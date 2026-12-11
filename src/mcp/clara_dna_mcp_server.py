@@ -24,6 +24,7 @@ import time
 import asyncio
 import signal
 import urllib.request
+from typing import Optional
 
 # [Fix 1B] Silence Pydantic forward-ref and library warnings to prevent stdio stream contamination
 warnings.filterwarnings("ignore")
@@ -179,10 +180,11 @@ async def get_protocol(bkm_id: str) -> dict:
 async def safe_patch(
     file_path: str,
     old_pattern: str = "",
-    new_pattern: str = "",
+    new_pattern: Optional[str] = None,
     multi: bool = False,
     description: str = "",
-    replacement: str = "",
+    replacement: Optional[str] = None,
+    allow_delete: bool = False,
 ) -> dict:
     r"""
     [FEAT-198 Safe-Scalpel] Apply an atomic, regex-tolerant patch to a file with automated syntax linting.
@@ -190,10 +192,11 @@ async def safe_patch(
     MANDATORY PARAMETERS:
     - file_path: (str) Absolute or Dev_Lab-relative path to target file (e.g. "src/tests/test_foo.py").
     - old_pattern: (str) Exact text substring to match in the file. Must match existing text.
-    - new_pattern: (str) Exact replacement text content.
+    - new_pattern: (str) Exact replacement text content. Pass "" (empty string) or allow_delete=True to cleanly delete a unique block (>= 8 non-whitespace chars).
 
     OPTIONAL PARAMETERS:
     - multi: (bool) If True, replaces all occurrences; default is False (replaces first match).
+    - allow_delete: (bool) Explicitly authorize deleting old_pattern when new_pattern is empty.
 
     EXAMPLE CALL:
     safe_patch(
@@ -202,14 +205,16 @@ async def safe_patch(
         new_pattern="def test_bar():\n    assert True\n    assert 1 == 1"
     )
 
-    DO NOT omit 'new_pattern'. Both 'old_pattern' and 'new_pattern' are required.
+    DO NOT omit 'new_pattern' unless allow_delete=True. Both 'old_pattern' and 'new_pattern' are required.
     Returns success status, match count, and linter validation output.
     """
     import re
     import subprocess
 
-    if not new_pattern and replacement:
+    if new_pattern is None and replacement is not None:
         new_pattern = replacement
+    if new_pattern is None and allow_delete:
+        new_pattern = ""
 
     if not old_pattern:
         return {
@@ -218,11 +223,18 @@ async def safe_patch(
             "hint": "Usage: safe_patch(file_path='...', old_pattern='<exact old text>', new_pattern='<replacement text>')",
         }
 
-    if not new_pattern:
+    if new_pattern is None:
         return {
             "success": False,
-            "error": "safe_patch missing required parameter 'new_pattern'. You must provide the replacement content.",
+            "error": "safe_patch missing required parameter 'new_pattern'. Pass replacement content, or new_pattern='' / allow_delete=True to delete a block.",
             "hint": "Usage: safe_patch(file_path='...', old_pattern='...', new_pattern='<replacement text>')",
+        }
+
+    if new_pattern == "" and len(old_pattern.strip()) < 8:
+        return {
+            "success": False,
+            "error": "Refusing empty-string deletion of short pattern (< 8 non-whitespace chars). Include more surrounding context in 'old_pattern'.",
+            "hint": "Expand 'old_pattern' to uniquely identify the deleted block.",
         }
 
     if not file_path.startswith("/"):
@@ -686,6 +698,57 @@ def _save_conductor_notes(notes: dict) -> bool:
         return False
 
 
+def _normalize_jit_path(file_path: str) -> str:
+    """Normalize conductor note path keys (strip leading ./ and ~/Dev_Lab/ prefix)."""
+    p = str(file_path or "").strip().replace("\\", "/")
+    dev_root = os.path.expanduser("~/Dev_Lab").replace("\\", "/").rstrip("/") + "/"
+    if p.startswith(dev_root):
+        p = p[len(dev_root):]
+    while p.startswith("./"):
+        p = p[2:]
+    return p
+
+
+def _strip_subrepo_prefix(norm_path: str) -> str:
+    for prefix in ("Portfolio_Dev/", "HomeLabAI/", "www_deploy/"):
+        if norm_path.startswith(prefix):
+            return norm_path[len(prefix):]
+    return norm_path
+
+
+def _find_matching_conductor_keys(notes: dict, file_path: str) -> list:
+    """Find all keys in conductor notes matching file_path by exact, normalized, or subrepo-stripped path."""
+    norm = _normalize_jit_path(file_path)
+    stripped = _strip_subrepo_prefix(norm)
+    exact_matches = []
+    suffix_matches = []
+    for k in notes:
+        kn = _normalize_jit_path(k)
+        ks = _strip_subrepo_prefix(kn)
+        if k == file_path or kn == norm:
+            exact_matches.append(k)
+        elif ks == stripped:
+            suffix_matches.append(k)
+    if exact_matches or suffix_matches:
+        return exact_matches + [k for k in suffix_matches if k not in exact_matches]
+    target_base = os.path.basename(norm).lower()
+    if target_base:
+        return [k for k in notes if os.path.basename(_normalize_jit_path(k)).lower() == target_base]
+    return []
+
+
+def _is_rich_blueprint(entry: dict) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    if str(entry.get("patch_blueprint", "")).strip():
+        return True
+    if str(entry.get("plan_content", "")).strip():
+        return True
+    if entry.get("ast_anchors"):
+        return True
+    return False
+
+
 @mcp.tool()
 async def jit_stage(
     file_path: str,
@@ -693,29 +756,81 @@ async def jit_stage(
     patch_blueprint: str = "",
     ast_anchors: list = None,
     diff_directives: list = None,
+    append: bool = False,
 ) -> dict:
-    """[Story 98.6 / FEAT-647] Atlas (L2 Conductor) stages pre-computed plan, AST anchors, and patch blueprints for L3 worker recall."""
+    """[Story 98.6 / FEAT-647 / Sprint 118 Ph5] Atlas (L2 Conductor) stages pre-computed plan, AST anchors, and patch blueprints for L3 worker recall.
+
+    Path keys are canonicalized so 'Portfolio_Dev/field_notes/status.html' and 'field_notes/status.html' never split into duplicate cache entries.
+    Pass append=True to merge multiple staging calls for the same file instead of overwriting.
+    """
     if ast_anchors is None:
         ast_anchors = []
     if diff_directives is None:
         diff_directives = []
     notes = _load_conductor_notes()
 
-    notes[file_path] = {
-        "plan_content": plan_content,
-        "patch_blueprint": patch_blueprint,
-        "ast_anchors": ast_anchors,
-        "diff_directives": diff_directives,
-        "staged_at": time.time(),
-    }
+    matched_keys = _find_matching_conductor_keys(notes, file_path)
+    canonical_key = _normalize_jit_path(file_path)
+    # Prefer an existing repo-relative key (e.g. seeded by delegate.py --target) so L2 & L3 share one canonical key
+    existing_entry = None
+    if matched_keys:
+        # Pick richest/newest existing entry as base, and keep the shortest matching key (typically --target)
+        matched_keys_sorted = sorted(
+            matched_keys,
+            key=lambda k: (1 if _is_rich_blueprint(notes.get(k, {})) else 0, float(notes.get(k, {}).get("staged_at", 0) or 0)),
+            reverse=True,
+        )
+        existing_entry = notes.get(matched_keys_sorted[0])
+        canonical_key = min(matched_keys, key=len)
+        for dup in matched_keys:
+            if dup != canonical_key:
+                notes.pop(dup, None)
+
+    warning = None
+    if append and isinstance(existing_entry, dict) and _is_rich_blueprint(existing_entry):
+        prev_plan = str(existing_entry.get("plan_content", "") or "").strip()
+        prev_bp = str(existing_entry.get("patch_blueprint", "") or "").strip()
+        merged_plan = "\n\n".join(x for x in (prev_plan, str(plan_content or "").strip()) if x)
+        merged_bp = "\n\n".join(x for x in (prev_bp, str(patch_blueprint or "").strip()) if x)
+        merged_anchors = list(existing_entry.get("ast_anchors") or [])
+        for a in ast_anchors:
+            if a not in merged_anchors:
+                merged_anchors.append(a)
+        merged_directives = list(existing_entry.get("diff_directives") or [])
+        for d in diff_directives:
+            if d not in merged_directives:
+                merged_directives.append(d)
+        notes[canonical_key] = {
+            "plan_content": merged_plan,
+            "patch_blueprint": merged_bp,
+            "ast_anchors": merged_anchors,
+            "diff_directives": merged_directives,
+            "staged_at": time.time(),
+        }
+    else:
+        if isinstance(existing_entry, dict) and _is_rich_blueprint(existing_entry):
+            warning = (
+                f"Replaced existing staged blueprint for '{canonical_key}'. "
+                f"Pass append=True to combine multiple staging calls for the same file."
+            )
+        notes[canonical_key] = {
+            "plan_content": plan_content,
+            "patch_blueprint": patch_blueprint,
+            "ast_anchors": ast_anchors,
+            "diff_directives": diff_directives,
+            "staged_at": time.time(),
+        }
 
     if not _save_conductor_notes(notes):
         return {"status": "error", "message": "Failed to persist notes to .jit_cache"}
 
-    return {
+    resp = {
         "status": "staged",
-        "file_path": file_path,
+        "file_path": canonical_key,
     }
+    if warning:
+        resp["warning"] = warning
+    return resp
 
 
 def _load_agents_l3_rules() -> str:
@@ -748,16 +863,15 @@ async def jit_research(file_path: str, query: str = "") -> str:
 
     notes = _load_conductor_notes()
 
-    # 2. Check staged conductor notes (exact or fuzzy basename match)
+    # 2. Check staged conductor notes (canonicalized exact, subrepo-stripped, or basename match; prefer richest/newest)
     matched_key = None
-    if file_path in notes:
-        matched_key = file_path
-    else:
-        target_base = os.path.basename(file_path).lower()
-        for k in notes:
-            if os.path.basename(k).lower() == target_base or target_base in k.lower():
-                matched_key = k
-                break
+    candidates = _find_matching_conductor_keys(notes, file_path)
+    if candidates:
+        candidates.sort(
+            key=lambda k: (1 if _is_rich_blueprint(notes.get(k, {})) else 0, float(notes.get(k, {}).get("staged_at", 0) or 0)),
+            reverse=True,
+        )
+        matched_key = candidates[0]
 
     if matched_key:
         file_notes = notes[matched_key]
