@@ -842,6 +842,141 @@ def _parse_lora_summary(stdout: str):
     return trained, status
 
 
+def build_wywo_nightly_dialogue(
+    dream_telemetry: dict,
+    gems_path: str = "/home/jallred/Dev_Lab/Portfolio_Dev/field_notes/data/latest_synthesis_gems.json",
+    llm_url: str = "http://127.0.0.1:8088/v1/chat/completions",
+) -> dict:
+    """[FEAT-409 / BKM-015 / BKM-092] Synthesize a Pinky & Brain WYWO vignette for nightly_dialogue.json.
+
+    Uses the local vocal LLM to turn overnight refined archive topics (or latest synthesis gems)
+    into a short, in-character 'While You Were Out' mice conversation snippet with explicit
+    historical archive years, plus the ground-truth dream telemetry footer.
+    Falls back cleanly to a factual topic list if the LLM is unavailable.
+    """
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    status = str(dream_telemetry.get("status", "PASS"))
+    turns = int(dream_telemetry.get("turns_synthesized", 0) or 0)
+    refined = int(dream_telemetry.get("items_refined", 0) or 0)
+
+    # Gather real overnight subjects (prefer dream_cycle refined_topics, fall back to latest_synthesis_gems.json)
+    topics: list[dict] = []
+    for t in dream_telemetry.get("refined_topics") or []:
+        if isinstance(t, dict) and t.get("summary"):
+            topics.append(
+                {
+                    "date": str(t.get("date") or "").strip(),
+                    "summary": str(t.get("summary") or "").strip()[:220],
+                }
+            )
+    if not topics and gems_path and os.path.exists(gems_path):
+        try:
+            with open(gems_path, "r", encoding="utf-8") as gf:
+                gdata = json.load(gf)
+            glist = gdata if isinstance(gdata, list) else gdata.get("gems", [])
+            fallback_year = str(gdata.get("year") or "").strip() if isinstance(gdata, dict) else ""
+            for g in glist[:3]:
+                if isinstance(g, dict) and g.get("summary"):
+                    topics.append(
+                        {
+                            "date": str(g.get("date") or fallback_year).strip(),
+                            "summary": str(g.get("summary") or "").strip()[:220],
+                        }
+                    )
+        except Exception as ge:
+            logger.debug(f"[DREAM] Could not load fallback gems for WYWO dialogue: {ge}")
+
+    topics_block = "\n".join(
+        f"- [{t['date'] or 'historical archive'}] {t['summary']}" for t in topics[:4]
+    )
+
+    vignette = ""
+    if topics_block and llm_url:
+        try:
+            import urllib.request
+
+            model_id = "local"
+            try:
+                models_url = llm_url.replace("/chat/completions", "/models")
+                with urllib.request.urlopen(models_url, timeout=5) as mresp:
+                    if mresp.status == 200:
+                        mdata = json.loads(mresp.read().decode("utf-8"))
+                        dlist = mdata.get("data") or []
+                        if dlist and isinstance(dlist[0], dict) and dlist[0].get("id"):
+                            model_id = str(dlist[0]["id"])
+            except Exception:
+                pass
+
+            prompt = (
+                "Write a warm, natural 4-line overnight lab conversation between PINKY and THE BRAIN "
+                "reminiscing over these archived engineering notes while Jason was out.\n"
+                "Style:\n"
+                "- Prefix lines strictly with `PINKY:` and `THE BRAIN:`.\n"
+                "- Mention the archive year naturally (e.g., 'back in 2024') so it feels like two lab "
+                "mice chatting about old career highlights they just dusted off.\n"
+                "- Name 1-2 concrete projects from the notes below without inventing facts or dates.\n"
+                "- Keep it playful, concise (under 110 words), and free of protocol jargon or meta-commentary.\n\n"
+                f"Archived Notes Reviewed Overnight:\n{topics_block}"
+            )
+            req_body = json.dumps(
+                {
+                    "model": model_id,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": "You are the Acme Lab overnight dream narrator.",
+                        },
+                        {"role": "user", "content": prompt},
+                    ],
+                    "max_tokens": 260,
+                    "temperature": 0.4,
+                    "chat_template_kwargs": {"enable_thinking": False},
+                    "enable_thinking": False,
+                }
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                llm_url,
+                data=req_body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                if resp.status == 200:
+                    rdata = json.loads(resp.read().decode("utf-8"))
+                    choices = rdata.get("choices") or []
+                    if choices:
+                        msg = choices[0].get("message") or {}
+                        candidate = str(msg.get("content") or "").strip()
+                        if candidate:
+                            vignette = candidate
+        except Exception as llm_err:
+            logger.warning(f"[DREAM] WYWO LLM vignette synthesis skipped (using factual fallback): {llm_err}")
+
+    footer = (
+        f"---\n"
+        f"✅ **Overnight Subconscious Dreaming Complete** "
+        f"(Status: {status} · Chat Turns Synthesized: {turns} · Items Refined: {refined})\n"
+        f"_Generated by Nightly Forge Stage 5 (`dream_cycle.py`)._"
+    )
+    if vignette:
+        content = f"{vignette}\n\n{footer}"
+    elif topics_block:
+        content = (
+            f"While Jason was away, the lab reviewed and refined these historical archive notes:\n"
+            f"{topics_block}\n\n{footer}"
+        )
+    else:
+        content = footer
+
+    return {
+        "timestamp": now_str,
+        "topic": f"WYWO Morning Briefing — {now_str[:10]}",
+        "type": "WYWO_MORNING_BRIEFING",
+        "content": content,
+        "topics_reviewed": [t["summary"][:120] for t in topics[:4]],
+    }
+
+
 def run_dream_cycle() -> dict:
     """[FEAT-067 / VIBE-005] Run Subconscious Dreaming pass across newly refined Rank 4/5 gems."""
     logger.info(
@@ -1535,28 +1670,14 @@ def main():
             if isinstance(dream_telemetry, dict) and dream_telemetry.get("status") != "FAIL":
                 dialogue_path = "/home/jallred/Dev_Lab/Portfolio_Dev/field_notes/data/nightly_dialogue.json"
                 try:
-                    turns = dream_telemetry.get("turns_synthesized", 0)
-                    refined = dream_telemetry.get("items_refined", 0)
-                    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    dialogue_payload = {
-                        "timestamp": now_str,
-                        "topic": f"WYWO Morning Briefing — {now_str[:10]}",
-                        "type": "WYWO_MORNING_BRIEFING",
-                        "content": (
-                            f"✅ **Overnight Subconscious Dreaming Complete**\n\n"
-                            f"- **Status:** {dream_telemetry.get('status', 'PASS')}\n"
-                            f"- **Chat Turns Synthesized:** {turns}\n"
-                            f"- **Items Refined:** {refined}\n\n"
-                            f"_Generated by Nightly Forge Stage 5 (`dream_cycle.py`)._"
-                        ),
-                    }
+                    dialogue_payload = build_wywo_nightly_dialogue(dream_telemetry)
                     tmp_dialogue = dialogue_path + ".tmp"
                     with open(tmp_dialogue, "w", encoding="utf-8") as df:
                         json.dump(dialogue_payload, df, indent=4)
                         df.flush()
                         os.fsync(df.fileno())
                     os.replace(tmp_dialogue, dialogue_path)
-                    logger.info(f"[DREAM] Updated {dialogue_path} with WYWO summary")
+                    logger.info(f"[DREAM] Updated {dialogue_path} with WYWO vignette + summary")
                 except Exception as w_err:
                     logger.warning(f"[DREAM] Failed to update nightly_dialogue.json: {w_err}")
         except Exception as de:

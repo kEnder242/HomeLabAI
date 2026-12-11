@@ -706,6 +706,7 @@ def filter_wywo_synthesis_gems(raw_gems: list) -> list:
             surfaced.append({
                 "tag": headline_tag,
                 "summary": summary,
+                "date": str(g.get("date") or "").strip(),
                 "formatted": f"{headline_tag} {summary}",
                 "impact_level": imp_int,
                 "refinement_level": g.get("refinement_level", 2),
@@ -2362,19 +2363,27 @@ class CognitiveHub:
                 "~/Dev_Lab/Portfolio_Dev/field_notes/data/latest_synthesis_gems.json"
             )
             synthesis_gems_text = ""
+            gem_archive_year = "historical"
             anchor_query = "Overnight dream excavation and system synthesis"
             if os.path.exists(synthesis_path):
                 try:
                     with open(synthesis_path, "r") as f:
                         s_data = json.load(f)
                         raw_gems = s_data.get("gems", [])
+                        if s_data.get("year"):
+                            gem_archive_year = str(s_data.get("year"))
                         if raw_gems and isinstance(raw_gems, list) and len(raw_gems) > 0:
                             top_summary = raw_gems[0].get("summary", "")
                             if top_summary:
                                 anchor_query = top_summary
+                            if gem_archive_year == "historical" and raw_gems[0].get("date"):
+                                gem_archive_year = str(raw_gems[0].get("date"))[:4]
                         filtered = filter_wywo_synthesis_gems(raw_gems)
                         if filtered:
-                            synthesis_gems_text = "\n".join(f"- {item['formatted']}" for item in filtered)
+                            synthesis_gems_text = "\n".join(
+                                f"- ({item['date']}) {item['formatted']}" if item.get("date") else f"- {item['formatted']}"
+                                for item in filtered
+                            )
                 except Exception as se:
                     logging.error(f"[HUB] Failed to load latest synthesis gems for WYWO: {se}")
 
@@ -2443,17 +2452,32 @@ class CognitiveHub:
 
             payload_files: dict[str, str] = {}
             if nightly_dialogue and not nightly_dialogue.startswith("No "):
-                payload_files["nightly_dialogue.json"] = nightly_dialogue
+                payload_files["nightly_dialogue.json"] = (
+                    "[BEDROCK_PAYLOAD]: Overnight Mice Dialogue (what Pinky & The Brain talked over while Jason was away)\n"
+                    + nightly_dialogue
+                )
             if synthesis_gems_text:
-                payload_files["latest_synthesis_gems.json"] = synthesis_gems_text
+                payload_files["latest_synthesis_gems.json"] = (
+                    f"[BEDROCK_PAYLOAD]: Overnight Dream Excavation (from {gem_archive_year} archive — historical career notes reviewed overnight, NOT work executed today)\n"
+                    + synthesis_gems_text
+                )
             if dreams and not dreams.startswith("No "):
-                payload_files["subconscious_dream_wisdom"] = dreams
+                payload_files["subconscious_dream_wisdom"] = (
+                    "[BEDROCK_PAYLOAD]: Overnight Dream Excavation (historical archive wisdom)\n"
+                    + dreams
+                )
             if system_status:
-                payload_files["status.json"] = system_status
+                payload_files["status.json"] = (
+                    "[BEDROCK_PAYLOAD]: Live Lab Runtime (2026)\n" + system_status
+                )
             if recruiter_report:
-                payload_files["recruiter_report.json"] = recruiter_report
+                payload_files["recruiter_report.json"] = (
+                    "[BEDROCK_PAYLOAD]: Live Lab Runtime (2026)\n" + recruiter_report
+                )
             if pager_activity:
-                payload_files["pager_activity.json"] = pager_activity
+                payload_files["pager_activity.json"] = (
+                    "[BEDROCK_PAYLOAD]: Live Lab Runtime (2026)\n" + pager_activity
+                )
 
             context = format_situational_payload_as_chunks("dream_stream", payload_files)
             # [FEAT-444] Cap transient file-drop context before prompt embedding
@@ -2488,9 +2512,14 @@ class CognitiveHub:
                 except Exception as ex:
                     logging.warning(f"[FEAT-454] WYWO RAG eval broadcast warning: {ex}")
             behavioral_guidance = (
-                "[MODE]: STANDUP (Synthesize a high-density, professional summary of recent nightly dialogues "
-                "and high-impact subconscious gems ([PLATFORM] and [FOCAL]). Explain what nodes debated, "
-                "the key architectural decisions or validation wisdom stored, and any resulting system changes.)"
+                "[MODE]: STANDUP (WYWO — 'While You Were Out' catch-up. Jason just checked back into "
+                "the lab after time away. Greet him warmly in character and catch him up on what Pinky "
+                "and The Brain talked over, dreamed about, or excavated from the archives while he was out. "
+                "STRICT TEMPORAL GROUNDING [BKM-092]: Explicitly frame historical archive gems as old "
+                "career notes the lab was reading or reminiscing over overnight (e.g., 'While you were "
+                "out, we were chatting about your 2024 Kayak+Montana notes...'), NEVER as work executed "
+                "today. Keep any live 2026 lab/hardware vitals or pager alerts clearly separated from "
+                "archived memories.)"
             )
         elif t_parsed.get("domain") == "unclear":
             # [FEAT-559] Pinky as the Speculative Domain Foil for Ambiguous Queries

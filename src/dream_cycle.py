@@ -173,6 +173,7 @@ class DreamManager:
     def __init__(self, archive, archive_dirs=None):
         self.archive = archive
         self.seen_keys: set[str] = set()
+        self.refined_topics: list[dict] = []
         self.archive_dirs = (
             archive_dirs
             if archive_dirs is not None
@@ -398,6 +399,13 @@ class DreamManager:
             logging.warning(f"[DREAM] Refinement inference returned non-green payload: {str(result)[:120]}")
             return False
         self.seen_keys.add(target_key)
+        self.refined_topics.append(
+            {
+                "file": os.path.basename(str(target_file)),
+                "date": str(target_item.get("date") or "").strip(),
+                "summary": str(target_item.get("summary") or "").strip()[:200],
+            }
+        )
         # Atomic archive write-back: update ONLY the matched item, preserving all existing keys
         resolved_path = target_file if os.path.isabs(target_file) else None
         if resolved_path is None:
@@ -579,6 +587,7 @@ async def main():
                     "cycles_completed": completed_cycles,
                     "turns_synthesized": total_synthesized,
                     "items_refined": total_refined,
+                    "refined_topics": manager.refined_topics,
                     "archive_fresh": last_telemetry.get("archive_fresh", True)
                     if last_telemetry
                     else True,
