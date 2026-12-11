@@ -187,6 +187,7 @@ STAGE_LOG_TARGETS = {
 STAGE_LEDGER_PATH = os.path.join(DATA_DIR, "foyer_stage_ledger.jsonl")
 
 # [FEAT-632] Flywheel feedback ledger (Story 96.5)
+TELEMETRY_LEDGER_PATH = os.path.join(LAB_DIR, "logs", "telemetry_ledger.jsonl")
 FEEDBACK_LEDGER_PATH = os.path.join(
     os.path.expanduser("~/Dev_Lab/Portfolio_Dev/field_notes/data"),
     "foyer_feedback_ledger.jsonl",
@@ -4490,14 +4491,40 @@ class FoyerRouter:
     async def handle_telemetry_kpi(self, request):
         """
         [FEAT-T20.3] KPI endpoint: serves last N telemetry samples from ledger.
-        Query param: ?n=50 (default 50, max 200)
+        Query params: ?n=50 (default 50, max 200) for backward compat.
+        Optional ?hours=<float> enables time-windowing (clamped 0.1-168h),
+        ?max=<int> caps rows (default 1000, max 2000).
         """
         try:
-            n = min(int(request.rel_url.query.get("n", 50)), 200)
-            ledger_path = os.path.join(LAB_DIR, "logs", "telemetry_ledger.jsonl")
+            q = request.rel_url.query
+            hours_raw = q.get("hours")
+            if hours_raw is not None:
+                try:
+                    hours = max(0.1, min(float(hours_raw), 168.0))
+                except (ValueError, TypeError):
+                    return web.json_response({"error": "invalid hours"}, status=400)
+                cutoff = time.time() - hours * 3600.0
+                samples = []
+                if os.path.exists(TELEMETRY_LEDGER_PATH):
+                    with open(TELEMETRY_LEDGER_PATH, "r") as f:
+                        for line in f:
+                            line = line.strip()
+                            if not line:
+                                continue
+                            try:
+                                entry = json.loads(line)
+                            except Exception:
+                                continue
+                            if float(entry.get("timestamp", 0)) >= cutoff:
+                                samples.append(entry)
+                max_rows = min(int(q.get("max", 1000)), 2000)
+                if len(samples) > max_rows:
+                    samples = samples[-max_rows:]
+                return web.json_response({"samples": samples, "count": len(samples), "hours": hours})
+            n = min(int(q.get("n", 50)), 200)
             samples = []
-            if os.path.exists(ledger_path):
-                with open(ledger_path, "r") as f:
+            if os.path.exists(TELEMETRY_LEDGER_PATH):
+                with open(TELEMETRY_LEDGER_PATH, "r") as f:
                     lines = f.readlines()
                 for line in lines[-n:]:
                     line = line.strip()
@@ -4505,10 +4532,7 @@ class FoyerRouter:
                         try:
                             samples.append(json.loads(line))
                         except Exception:
-                            logger.warning(
-                                "[FOYER] failed to parse sample JSON line",
-                                exc_info=True,
-                            )
+                            logger.warning("[FOYER] failed to parse sample JSON line", exc_info=True)
             return web.json_response({"samples": samples, "count": len(samples)})
         except Exception as e:
             return web.json_response({"error": str(e)}, status=500)
